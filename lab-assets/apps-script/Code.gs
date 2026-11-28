@@ -38,15 +38,17 @@
 
 // ============ 可調整的設定 ============
 const SHEET_NAME = '數據';          // 放 GOOGLEFINANCE 公式的分頁名稱
-// AI 模型：免費模型常常換，名單以 https://openrouter.ai/models?max_price=0 為準（查證日期 2026-11-26）
+// AI 模型：免費模型常常換，名單以 https://openrouter.ai/models?max_price=0 為準（查證日期 2026-11-28）
 // 依序試：AI_MODEL_PRIMARY → AI_MODEL_SECONDARY → AI_MODEL_FALLBACK；失敗（錯誤、空白回覆、429 額度用完）才換下一個；都失敗就只寄原始數據
 // 為什麼不再用 openrouter/free 當主要模型：它常挑到「一定要先思考」的推理模型，實測判讀與回覆各要 1～2 分鐘（甚至把額度想光、回覆空白），
-//   一堂課按好幾次 ⑤ 才處理得完。2026-11-26 的免費模型清單（GET https://openrouter.ai/api/v1/models，共 12 個）每個都支援推理，
-//   沒有「完全不推理」的免費模型，所以挑「思考可以關掉」的：Gemma 4 31B（官方說明：configurable thinking/reasoning mode）、
-//   Ling 3.2 Flash（hybrid reasoning），並送 reasoning: { effort: 'none' } 關掉思考。
+//   一堂課按好幾次 ⑤ 才處理得完。2026-11-28 的免費模型清單（GET https://openrouter.ai/api/v1/models，共 10 個）每個都支援推理，
+//   沒有「完全不推理」的免費模型，所以挑「思考可以關掉」的：Gemma 4 31B 與 Gemma 4 26B A4B（官方說明：configurable thinking/reasoning mode），
+//   並送 reasoning: { effort: 'none' } 關掉思考（2026-11-28 實測 26B A4B：思考 token 為 0、日報約 5～7 秒）。
+//   原本第二個的 inclusionai/ling-3.2-flash:free 已不再免費（2026-11-28 實測回 404「unavailable for free」）。
+//   兩個 Gemma 目前由同一個提供者（Google AI Studio）服務，上游忙碌時可能一起回 429，這時會改用最後備用。
 // 想換模型：直接改這三行，或在指令碼屬性設 OPENROUTER_MODEL／OPENROUTER_SECONDARY_MODEL／OPENROUTER_FALLBACK_MODEL 覆寫（不用改程式）
 const AI_MODEL_PRIMARY = 'google/gemma-4-31b-it:free';       // 主要：中文穩定、可以關掉思考
-const AI_MODEL_SECONDARY = 'inclusionai/ling-3.2-flash:free'; // 第二：可以關掉思考的 flash 模型
+const AI_MODEL_SECONDARY = 'google/gemma-4-26b-a4b-it:free'; // 第二：較小、較快的 Gemma 4，也可以關掉思考
 const AI_MODEL_FALLBACK = 'openrouter/free';                 // 最後備用：OpenRouter 自動挑一個當下可用的免費模型（可能比較慢）
 const AI_KEY_PROP = 'AI_API_KEY';                      // key 存在指令碼屬性的名稱（OpenRouter、Gemini、OpenAI 都存這裡）
 const LEGACY_AI_KEY_PROP = 'OPENROUTER_API_KEY';       // 舊版的名稱：還是認得

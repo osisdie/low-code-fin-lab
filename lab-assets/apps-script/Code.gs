@@ -116,7 +116,8 @@ const YAHOO_ITEMS = [
 // 也會自動換成 3350.T、2330.TW、6488.TWO、0700.HK（見 yahooSymbolFor_），不用列在這裡；這裡的設定優先
 // 為什麼匯率要補：GOOGLEFINANCE 不接受 CURRENCY: 代碼加 "price" 屬性（2026-11-26 實測，錯誤訊息是
 // parameter 2 value is invalid for the symbol specified），closeyest／changepct 也拿不到。範本 C 欄用
-// =IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2)) 讓匯率也有現價；漲跌則由下面的 sheetFallback_ 向 Yahoo 補。
+// =IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(F2="","",F2))) 讓匯率也有現價，Google 都抓不到時顯示
+// F 欄（程式上次實際用的備援現價）；E 欄同理顯示 G 欄。漲跌則由下面的 sheetFallback_ 向 Yahoo 補（見 staleFallback_）。
 const YAHOO_FALLBACK = {
   'TPE:IX0001': '^TWII',     // 台股加權指數
   'INDEXTPE:TAIEX': '^TWII', // 舊範本的代碼（Google Finance 已查不到）
@@ -556,25 +557,68 @@ function dailyLogRow_(ctx) {
 
 // ============ 資料來源 ============
 
-/** 讀「數據」分頁：A 名稱 / B 代碼 / C 現價 / D 前一收盤 / E 漲跌幅%，第 1 列為標題 */
+/**
+ * 讀「數據」分頁：A 名稱 / B 代碼 / C 現價 / D 前一收盤 / E 漲跌幅%，第 1 列為標題。
+ * 同一次 getValues 也讀到 F–I（程式上次寫回的實際數字），用來分辨 C、E 欄是不是「上次的備援數字」（見 staleFallback_）。
+ */
 function readSheetItems_() {
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
   if (!sheet) throw new Error('找不到分頁「' + SHEET_NAME + '」，請確認分頁名稱');
-  const rows = sheet.getDataRange().getValues().slice(1);
-  return rows
+  const all = sheet.getDataRange().getValues();
+  // F–I 的標題是程式的，才拿來比對；沒有 F–I（舊表）或是你自己的內容，就和以前一樣只看 A–E
+  const ownStatus = isOwnStatusHeader_(all[0] || []);
+  return all.slice(1)
     .filter(function (r) { return r[0]; })
     .map(function (r) {
       // 匯率數字小（例如 JPY/TWD 0.2134），保留 4 位小數；其他保留 2 位
       const digits = /^CURRENCY:/i.test(String(r[1])) ? 4 : 2;
-      const price = numOrNull_(r[2], digits);
+      const stale = ownStatus ? staleFallback_(r) : { price: false, changePct: false };
+      // C、E 欄顯示的是上次的備援數字（不是 Google 的）時當作缺資料，才會重新向 Yahoo 抓，數字不會停在舊值
+      const price = stale.price ? null : numOrNull_(r[2], digits);
       const prevClose = numOrNull_(r[3], digits);
-      let changePct = numOrNull_(r[4]);
-      // E 欄空白（部分匯率沒有 changepct）但有現價與前一收盤時，自己算；都沒有就維持「查無資料」
-      if (changePct === null && price !== null && prevClose) changePct = round2_((r[2] / r[3] - 1) * 100);
-      const item = { name: r[0], symbol: r[1], key: noteKey_(r[0]), price: price, prevClose: prevClose, changePct: changePct, source: 'Google Finance' };
+      let changePct = stale.changePct ? null : numOrNull_(r[4]);
+      let source = 'Google Finance';
+      // E 欄空白（部分項目沒有 changepct）但有現價與前一收盤時，自己算；都沒有就維持「查無資料」
+      if (changePct === null && price !== null && prevClose) {
+        changePct = round2_((r[2] / r[3] - 1) * 100);
+        source = SOURCE_GOOGLE_CALC; // 和 Google 給的漲跌分開寫，下次才分得出 E 欄是不是 Google 的
+      }
+      const item = { name: r[0], symbol: r[1], key: noteKey_(r[0]), price: price, prevClose: prevClose, changePct: changePct, source: source };
       // 現價或漲跌缺一個（舊範本的匯率 C 欄 #N/A，或新範本匯率只有現價），才去 Yahoo 補；股票 D、E 欄有值就不會多抓
       return price === null || changePct === null ? sheetFallback_(item, digits) : item;
     });
+}
+
+// 漲跌是程式用 C、D 欄自己算的（Google 沒給 changepct）時的來源文字
+const SOURCE_GOOGLE_CALC = 'Google Finance（漲跌由現價與前一收盤算出）';
+
+/** 第 1 列的 F–I 是不是程式寫的標題（「實際使用的現價」…）；是才代表 F–I 是程式上次寫回的數字 */
+function isOwnStatusHeader_(header) {
+  const at = SHEET_STATUS_COL - 1;
+  return SHEET_STATUS_HEADERS.every(function (h, i) { return String(header[at + i] === undefined ? '' : header[at + i]).trim() === h; });
+}
+
+/**
+ * 這一列的 C、E 欄是不是「上次寫回的備援數字」，而不是 Google 這次給的：
+ *   範本 C 欄 =IFERROR(GOOGLEFINANCE(…),…,F 欄)、E 欄 =IFERROR(GOOGLEFINANCE(…,"changepct"),G 欄)，Google 抓不到時會顯示 F、G 欄。
+ *   如果直接把它當成 Google 的數字，程式就不會再去 Yahoo 抓，又把同一個數字寫回 F、G，數字會永遠停住。
+ *   - 現價：C 欄等於 F 欄，而且 H 欄（資料來源）不是以「Google Finance」開頭（上次現價來自 Yahoo 備援）→ 當作缺現價
+ *   - 漲跌：E 欄等於 G 欄，而且 H 欄不是單純的「Google Finance」（上次漲跌是 Yahoo 補的或程式算的）→ 當作缺漲跌
+ * Google 恢復時，C、E 會和 F、G 不同，就照樣當 Google 的數字。萬一 Google 的數字剛好和上次的備援一樣，
+ * 也只是這次再向 Yahoo 抓一次最新的，不會停住。
+ */
+function staleFallback_(r) {
+  const at = SHEET_STATUS_COL - 1;
+  const src = String(r[at + 2] === undefined ? '' : r[at + 2]).trim();
+  return {
+    price: sameNum_(r[2], r[at]) && src.indexOf('Google Finance') !== 0,
+    changePct: sameNum_(r[4], r[at + 1]) && src !== 'Google Finance',
+  };
+}
+
+/** 兩個儲存格都是數字而且相等（容許極小的浮點誤差） */
+function sameNum_(a, b) {
+  return isNum_(a) && isNum_(b) && Math.abs(a - b) <= 1e-9 * Math.max(1, Math.abs(b));
 }
 
 /**
@@ -1174,8 +1218,8 @@ function removeTriggers_(handlerName) {
 
 // ============ 寫回「數據」分頁（程式實際用到的數字）============
 // A–E 是你的公式，程式只讀不寫。每次 ②／↻／每日排程跑完，程式把「實際用到的數字」寫在右邊（淺灰底）：
-//   F–I：每一列項目實際用的現價、漲跌%、資料來源、更新時間（例如 TYO:3350 的 C 欄空白，F 欄會有 Yahoo 3350.T 的現價）
-//   K–O：程式內建項目（黃金、美債10年、BTC），不在 A–E 表格裡，所以另外列一塊；readSheetItems_ 只看 A–E，不會把它當項目
+//   F–I：每一列項目實際用的現價、漲跌%、資料來源、更新時間（例如 TYO:3350 Google 抓不到，F 欄會有 Yahoo 3350.T 的現價，新範本的 C 欄也會顯示它）
+//   K–O：程式內建項目（黃金、美債10年、BTC），不在 A–E 表格裡，所以另外列一塊；readSheetItems_ 只從 A–E 讀項目（F–H 只用來分辨 C、E 欄是不是上次的備援數字），不會把它當項目
 // F1 或 K1 的標題不是程式的（你自己在那裡放了東西），就整塊跳過、不覆蓋，只在執行紀錄留一行提醒。
 const SHEET_STATUS_COL = 6;   // F 欄
 const SHEET_STATUS_HEADERS = ['實際使用的現價', '實際使用的漲跌%', '資料來源', '更新時間'];
@@ -1185,7 +1229,7 @@ const SHEET_AUTO_BG = '#f3f3f3';                         // 程式負責的區�
 const SHEET_PRICE_FORMAT = '#,##0.00##';                 // 2～4 位小數（匯率 4 位）
 const SHEET_PCT_FORMAT = '+0.00"%";-0.00"%";0.00"%"';    // 數值和信裡一樣是「1.23」代表 1.23%
 const SHEET_AUTO_NOTE = '程式每次寄信、更新或每日排程時自動填入，請勿手改（改了下次也會被蓋掉）。\n' +
-  '你的公式在 A–E 欄，程式不會動；C 欄空白（例如日股 TYO:3350）時，這裡顯示程式改用備援抓到的數字。';
+  '你的公式在 A–E 欄，程式不會動；Google 抓不到（例如日股 TYO:3350）時，這裡是程式改用備援抓到的數字，C、E 欄也會跟著顯示。';
 
 /** 把這次實際用到的數字寫回「數據」分頁的 F–I 與 K–O；出錯會往外丟，由 runDailyPipeline_ 接住記錄 */
 function writeSheetStatus_(ctx) {
@@ -1293,6 +1337,75 @@ function colLetter_(n) {
   let s = '';
   for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s;
   return s;
+}
+
+// ============ 一次性：更新「數據」分頁 C、E 欄公式（舊副本用）============
+// 新範本的 C、E 欄在 Google 抓不到時會顯示 F、G 欄（程式上次實際用的數字），例如日股 TYO:3350 的 C 欄不再是空白。
+// 舊副本可以手動把第 2 列的新公式往下拉，或在 Apps Script 編輯器上方的函式選單選 upgradeDataSheetFormulas → 執行。
+// 這個函式只換「和舊範本預設公式一字不差」的格子；你自己改過的公式、手打的數字都不動，重複執行也沒關係。
+
+/** 第 n 列的新公式：C 欄 Google 現價 → 匯率寫法 → F 欄備援；E 欄 Google 漲跌 → G 欄備援 */
+function dataFormulaC_(n) {
+  return '=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),IFERROR(GOOGLEFINANCE(B' + n + '),IF(F' + n + '="","",F' + n + ')))';
+}
+function dataFormulaE_(n) {
+  return '=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),IF(G' + n + '="","",G' + n + '))';
+}
+
+/** 舊範本的預設公式（第 n 列）：只有完全相同的才會被換掉 */
+function oldDataFormulasC_(n) {
+  return ['=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),GOOGLEFINANCE(B' + n + '))', '=GOOGLEFINANCE(B' + n + ',"price")'];
+}
+function oldDataFormulasE_(n) {
+  return ['=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),"")'];
+}
+
+/** 公式比對前去掉空白、轉大寫（Google 試算表有時會改函式名稱的大小寫） */
+function normFormula_(f) {
+  return String(f || '').replace(/\s+/g, '').toUpperCase();
+}
+
+/** 把 C、E 欄還是舊預設公式的格子換成新公式；回傳換了幾格。F–I 是你自己的內容時不換（新公式會把 F、G 欄當備援數字顯示） */
+function upgradeDataSheetFormulas() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  if (!sheet) throw new Error('找不到分頁「' + SHEET_NAME + '」，請確認分頁名稱');
+  let changed = 0;
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return report_('「' + SHEET_NAME + '」分頁沒有項目，不用更新。');
+  const width = SHEET_STATUS_HEADERS.length;
+  if (sheet.getMaxColumns() >= SHEET_STATUS_COL + width - 1) {
+    const header = sheet.getRange(1, SHEET_STATUS_COL, 1, width).getValues()[0];
+    const below = sheet.getRange(2, SHEET_STATUS_COL, lastRow - 1, width).getValues();
+    if (autoBlockState_(header, SHEET_STATUS_HEADERS, below) === 'foreign') {
+      return report_('「' + SHEET_NAME + '」F–I 欄是你自己的內容，新公式會把 F、G 欄當成備援數字顯示，所以這次不換公式。' +
+        '想換的話，先把 F–I 的內容搬走，再執行一次。');
+    }
+  }
+  const formulas = sheet.getRange(2, 3, lastRow - 1, 3).getFormulas(); // C、D、E
+  formulas.forEach(function (row, i) {
+    const n = i + 2;
+    const fixes = [[0, 3, oldDataFormulasC_(n), dataFormulaC_(n)], [2, 5, oldDataFormulasE_(n), dataFormulaE_(n)]];
+    fixes.forEach(function (fix) {
+      const cur = normFormula_(row[fix[0]]);
+      if (cur && fix[2].some(function (old) { return normFormula_(old) === cur; })) {
+        sheet.getRange(n, fix[1]).setFormula(fix[3]);
+        changed++;
+      }
+    });
+  });
+  return report_(changed
+    ? '已更新 ' + changed + ' 格公式（C、E 欄）。下次按「② 立即寄一封」或「↻ 只更新數字與知識庫」後，Google 抓不到的列也會在 C、E 欄顯示備援數字。'
+    : '沒有需要更新的格子（C、E 欄已經是新公式，或是你自己改過的公式）。');
+
+  function report_(msg) {
+    console.log(msg);
+    try {
+      SpreadsheetApp.getUi().alert(msg);
+    } catch (err) {
+      // 從編輯器執行時可能沒有對話框，看執行紀錄即可
+    }
+    return changed;
+  }
 }
 
 // ============ 錯誤處理（學員看得懂的訊息）============

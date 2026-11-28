@@ -28,7 +28,7 @@
 3. 等幾秒，上方選單列會出現 **📰 我的 AI 助理**（沒出現就重新整理一次）。
 
 - ✅ **檢核點**：「數據」分頁的 C 欄都有數字（匯率也有）。3 列匯率的 D、E 欄空白是正常的：Google 不提供匯率的前一收盤與漲跌，程式每次更新數字時（②、↻、每日排程）會向 Yahoo Finance 補上漲跌幅（信裡來源欄會註明）。
-  - 匯率那幾列 C 欄是 `#N/A`：多半是舊版副本的公式。把 C 欄公式改成 `=IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2))`（B2 要改成同一列的 B 欄，例如第 5 列就寫 B5；改好一格再往下拉到其他匯率列）；就算不改，程式也會改用 Yahoo 備援補數字。
+  - 匯率那幾列 C 欄是 `#N/A`：多半是舊版副本的公式。把 C 欄公式改成 `=IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(F2="","",F2)))`（B2、F2 要改成同一列，例如第 5 列就寫 B5、F5；改好一格再往下拉到其他列）；就算不改，程式也會改用 Yahoo 備援補數字。
   - 其他列 C 欄是 `#N/A`：台股加權指數程式會自動改用 Yahoo 備援；其他列請換代碼或刪掉（代碼對照見 [範本說明](../../lab-assets/sheet-template/README.md)；黃金、BTC 不在這裡，程式會另外抓）。
 
 ## C. 申請 OpenRouter key（免費、不用綁卡）

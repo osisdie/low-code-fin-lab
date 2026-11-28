@@ -116,8 +116,9 @@ const YAHOO_ITEMS = [
 // 也會自動換成 3350.T、2330.TW、6488.TWO、0700.HK（見 yahooSymbolFor_），不用列在這裡；這裡的設定優先
 // 為什麼匯率要補：GOOGLEFINANCE 不接受 CURRENCY: 代碼加 "price" 屬性（2026-11-26 實測，錯誤訊息是
 // parameter 2 value is invalid for the symbol specified），closeyest／changepct 也拿不到。範本 C 欄用
-// =IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(F2="","",F2))) 讓匯率也有現價，Google 都抓不到時顯示
-// F 欄（程式上次實際用的備援現價）；E 欄同理顯示 G 欄。漲跌則由下面的 sheetFallback_ 向 Yahoo 補（見 staleFallback_）。
+// =IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(OR(F2="",LEFT(H2,14)="Google Finance"),"",F2)))
+// 讓匯率也有現價；Google 都抓不到、而且 F 欄（程式上次實際用的現價）不是 Google 的時，才顯示 F 欄。E 欄同理顯示 G 欄。
+// 漲跌則由下面的 sheetFallback_ 向 Yahoo 補（見 staleFallback_）。
 const YAHOO_FALLBACK = {
   'TPE:IX0001': '^TWII',     // 台股加權指數
   'INDEXTPE:TAIEX': '^TWII', // 舊範本的代碼（Google Finance 已查不到）
@@ -572,8 +573,8 @@ function readSheetItems_() {
     .map(function (r) {
       // 匯率數字小（例如 JPY/TWD 0.2134），保留 4 位小數；其他保留 2 位
       const digits = /^CURRENCY:/i.test(String(r[1])) ? 4 : 2;
-      const stale = ownStatus ? staleFallback_(r) : { price: false, changePct: false };
-      // C、E 欄顯示的是上次的備援數字（不是 Google 的）時當作缺資料，才會重新向 Yahoo 抓，數字不會停在舊值
+      const stale = ownStatus ? staleFallback_(r) : foreignEcho_(r);
+      // C、E 欄顯示的是上次的備援數字（或你自己 F、G 欄的數字），不是 Google 的時當作缺資料，才會重新向 Yahoo 抓，數字不會停在舊值
       const price = stale.price ? null : numOrNull_(r[2], digits);
       const prevClose = numOrNull_(r[3], digits);
       let changePct = stale.changePct ? null : numOrNull_(r[4]);
@@ -599,21 +600,41 @@ function isOwnStatusHeader_(header) {
 }
 
 /**
- * 這一列的 C、E 欄是不是「上次寫回的備援數字」，而不是 Google 這次給的：
- *   範本 C 欄 =IFERROR(GOOGLEFINANCE(…),…,F 欄)、E 欄 =IFERROR(GOOGLEFINANCE(…,"changepct"),G 欄)，Google 抓不到時會顯示 F、G 欄。
- *   如果直接把它當成 Google 的數字，程式就不會再去 Yahoo 抓，又把同一個數字寫回 F、G，數字會永遠停住。
- *   - 現價：C 欄等於 F 欄，而且 H 欄（資料來源）不是以「Google Finance」開頭（上次現價來自 Yahoo 備援）→ 當作缺現價
+ * 這一列的 C、E 欄是不是「上次寫回的備援數字」，而不是 Google 這次給的。範本公式（第 n 列）：
+ *   C：=IFERROR(GOOGLEFINANCE(Bn,"price"),IFERROR(GOOGLEFINANCE(Bn),IF(OR(Fn="",LEFT(Hn,14)="Google Finance"),"",Fn)))
+ *   E：=IFERROR(GOOGLEFINANCE(Bn,"changepct"),IF(OR(Gn="",Hn="Google Finance"),"",Gn))
+ * Google 抓不到時，公式只在「F、G 欄不是 Google 給的」才顯示 F、G；F、G 本來就是 Google 的（H 欄寫 Google Finance），
+ * 公式就留空，程式會當成缺資料、改抓 Yahoo（沒有 Yahoo 代碼就寫「查無資料」），不會把昨天的 Google 數字當成今天的。
+ * 程式這邊用同一套規則判斷（和公式一致）：
+ *   - 現價：C 欄等於 F 欄，而且 H 欄不是以「Google Finance」開頭（上次現價來自 Yahoo 備援）→ 當作缺現價
  *   - 漲跌：E 欄等於 G 欄，而且 H 欄不是單純的「Google Finance」（上次漲跌是 Yahoo 補的或程式算的）→ 當作缺漲跌
- * Google 恢復時，C、E 會和 F、G 不同，就照樣當 Google 的數字。萬一 Google 的數字剛好和上次的備援一樣，
- * 也只是這次再向 Yahoo 抓一次最新的，不會停住。
+ *   H 欄是「Google Finance…」而 C 等於 F 時，新公式下一定是 Google 這次給的（例如週末價格沒變），照樣用。
+ * 另外防 PR #21 早期版本的公式（Google 抓不到時一律顯示 F、G，不看 H）：只有 H 是「Google Finance」或
+ * 「Google Finance（漲跌由現價與前一收盤算出）」、C 等於 F、而且 D 欄（closeyest）空白，才當作 Google 抓不到。
+ * 程式算漲跌一定要有 D 欄，所以後者只會在 Google 失敗時出現；前者是 Google 有給漲跌的列，正常也會有 D 欄。
+ * Google 恢復時，C、E 會和 F、G 不同，就照樣當 Google 的數字。
  */
 function staleFallback_(r) {
   const at = SHEET_STATUS_COL - 1;
   const src = String(r[at + 2] === undefined ? '' : r[at + 2]).trim();
+  const priceEcho = sameNum_(r[2], r[at]);
+  const chgEcho = sameNum_(r[4], r[at + 1]);
+  const dBlank = !isNum_(r[3]);
+  const googleGone = priceEcho && dBlank &&
+    (src === SOURCE_GOOGLE_CALC || (src === 'Google Finance' && (chgEcho || !isNum_(r[4]))));
   return {
-    price: sameNum_(r[2], r[at]) && src.indexOf('Google Finance') !== 0,
-    changePct: sameNum_(r[4], r[at + 1]) && src !== 'Google Finance',
+    price: (priceEcho && src.indexOf('Google Finance') !== 0) || googleGone,
+    changePct: (chgEcho && src !== 'Google Finance') || (googleGone && chgEcho),
   };
+}
+
+/**
+ * F–I 是你自己的內容（不是程式寫的）時：新公式 Google 抓不到時可能把你的 F、G 欄數字（例如目標價）顯示在 C、E 欄。
+ * C 欄等於 F 欄、E 欄等於 G 欄就當作缺資料，絕不把你的數字當成 Google 的現價或漲跌。
+ */
+function foreignEcho_(r) {
+  const at = SHEET_STATUS_COL - 1;
+  return { price: sameNum_(r[2], r[at]), changePct: sameNum_(r[4], r[at + 1]) };
 }
 
 /** 兩個儲存格都是數字而且相等（容許極小的浮點誤差） */
@@ -1340,24 +1361,30 @@ function colLetter_(n) {
 }
 
 // ============ 一次性：更新「數據」分頁 C、E 欄公式（舊副本用）============
-// 新範本的 C、E 欄在 Google 抓不到時會顯示 F、G 欄（程式上次實際用的數字），例如日股 TYO:3350 的 C 欄不再是空白。
-// 舊副本可以手動把第 2 列的新公式往下拉，或在 Apps Script 編輯器上方的函式選單選 upgradeDataSheetFormulas → 執行。
-// 這個函式只換「和舊範本預設公式一字不差」的格子；你自己改過的公式、手打的數字都不動，重複執行也沒關係。
+// 新範本的 C、E 欄在 Google 抓不到時會顯示 F、G 欄（程式上次實際用的備援數字），例如日股 TYO:3350 的 C 欄不再是空白。
+// 舊副本可以手動把第 2 列的新公式往下拉，或在 Apps Script 編輯器上方的函式選單選 upgradeDataSheetFormulas → 執行，
+// 結果寫在下方的「執行紀錄」。這個函式只換「和舊範本預設公式一字不差」的格子；你自己改過的公式、手打的數字都不動，重複執行也沒關係。
 
-/** 第 n 列的新公式：C 欄 Google 現價 → 匯率寫法 → F 欄備援；E 欄 Google 漲跌 → G 欄備援 */
+/**
+ * 第 n 列的新公式：C 欄 Google 現價 → 匯率寫法 → F 欄備援；E 欄 Google 漲跌 → G 欄備援。
+ * 只有 F、G 欄不是 Google 給的（H 欄不是 Google Finance）才顯示，Google 失敗時不會把上次的 Google 數字當成這次的（見 staleFallback_）。
+ * 「Google Finance」剛好 14 個字元，所以用 LEFT(Hn,14)。
+ */
 function dataFormulaC_(n) {
-  return '=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),IFERROR(GOOGLEFINANCE(B' + n + '),IF(F' + n + '="","",F' + n + ')))';
+  return '=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),IFERROR(GOOGLEFINANCE(B' + n + '),IF(OR(F' + n + '="",LEFT(H' + n + ',14)="Google Finance"),"",F' + n + ')))';
 }
 function dataFormulaE_(n) {
-  return '=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),IF(G' + n + '="","",G' + n + '))';
+  return '=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),IF(OR(G' + n + '="",H' + n + '="Google Finance"),"",G' + n + '))';
 }
 
-/** 舊範本的預設公式（第 n 列）：只有完全相同的才會被換掉 */
+/** 舊的預設公式（第 n 列）：只有完全相同的才會被換掉。最後一個是 PR #21 早期版本（Google 失敗時不看 H 欄就顯示 F、G） */
 function oldDataFormulasC_(n) {
-  return ['=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),GOOGLEFINANCE(B' + n + '))', '=GOOGLEFINANCE(B' + n + ',"price")'];
+  return ['=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),GOOGLEFINANCE(B' + n + '))', '=GOOGLEFINANCE(B' + n + ',"price")',
+    '=IFERROR(GOOGLEFINANCE(B' + n + ',"price"),IFERROR(GOOGLEFINANCE(B' + n + '),IF(F' + n + '="","",F' + n + ')))'];
 }
 function oldDataFormulasE_(n) {
-  return ['=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),"")'];
+  return ['=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),"")',
+    '=IFERROR(GOOGLEFINANCE(B' + n + ',"changepct"),IF(G' + n + '="","",G' + n + '))'];
 }
 
 /** 公式比對前去掉空白、轉大寫（Google 試算表有時會改函式名稱的大小寫） */
@@ -1365,8 +1392,13 @@ function normFormula_(f) {
   return String(f || '').replace(/\s+/g, '').toUpperCase();
 }
 
-/** 把 C、E 欄還是舊預設公式的格子換成新公式；回傳換了幾格。F–I 是你自己的內容時不換（新公式會把 F、G 欄當備援數字顯示） */
-function upgradeDataSheetFormulas() {
+/**
+ * 把 C、E 欄還是舊預設公式的格子換成新公式；回傳換了幾格。F–I 是你自己的內容時不換（新公式會把 F、G 欄當備援數字顯示）。
+ * 結果寫在執行紀錄。從編輯器執行時不跳對話框（對話框會開在試算表分頁，編輯器看起來像卡住）；
+ * 想在試算表裡看到對話框，可以從別的函式呼叫 upgradeDataSheetFormulas({ alert: true })。
+ */
+function upgradeDataSheetFormulas(opts) {
+  const showAlert = !!(opts && opts.alert === true);
   const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
   if (!sheet) throw new Error('找不到分頁「' + SHEET_NAME + '」，請確認分頁名稱');
   let changed = 0;
@@ -1399,10 +1431,12 @@ function upgradeDataSheetFormulas() {
 
   function report_(msg) {
     console.log(msg);
-    try {
-      SpreadsheetApp.getUi().alert(msg);
-    } catch (err) {
-      // 從編輯器執行時可能沒有對話框，看執行紀錄即可
+    if (showAlert) {
+      try {
+        SpreadsheetApp.getUi().alert(msg);
+      } catch (err) {
+        // 沒有試算表畫面（例如排程執行）時不能跳對話框，看執行紀錄即可
+      }
     }
     return changed;
   }

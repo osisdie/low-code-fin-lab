@@ -32,7 +32,7 @@
 
 講師連結失效，或想從空白開始時使用。
 
-1. 建立新的 Google Sheet，依 [`../sheet-template/README.md`](../sheet-template/README.md) 建好 **數據** 與 **報價表** 分頁，確認「數據」C 欄出現數字，匯率也要有（C 欄公式是 `=IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2))`；匯率的 D、E 欄空白是正常的，漲跌由程式向 Yahoo 補）。
+1. 建立新的 Google Sheet，依 [`../sheet-template/README.md`](../sheet-template/README.md) 建好 **數據** 與 **報價表** 分頁，確認「數據」C 欄出現數字，匯率也要有（C 欄公式是 `=IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(OR(F2="",LEFT(H2,14)="Google Finance"),"",F2)))`、E 欄是 `=IFERROR(GOOGLEFINANCE(B2,"changepct"),IF(OR(G2="",H2="Google Finance"),"",G2))`；匯率的 D 欄空白是正常的，漲跌由程式向 Yahoo 補，第一次執行後 E 欄會顯示）。舊副本換公式的方法見 sheet-template README「舊副本怎麼換成新公式」（可執行 `upgradeDataSheetFormulas`）。
 2. 選單 **擴充功能 → Apps Script**。把預設 `Code.gs` 換成本資料夾的 `Code.gs`；左側 **＋ → 指令碼** 新增 `Vault`、`Secretary`、`Templates` 三個檔案，貼上對應內容。
 3. 左側 **專案設定（齒輪）→ 勾選「在編輯器中顯示『appsscript.json』資訊清單檔案」**，把內容換成本資料夾的 `appsscript.json`。
 4. 存檔，回到 Sheet 重新整理，之後就跟路線一的第 3 步一樣。
@@ -139,7 +139,7 @@
 3. 全新帳號打開 `/copy` 連結 → 建立副本 → 選單出現。
 4. **① 一鍵設定**：授權畫面全部勾選；用新帳號建立的 key 測試成功；雲端硬碟出現 `FinLab-Vault`（確認 `drive` 權限可用）。
 5. 故意在授權畫面少勾 Gmail，再點 ⑤，確認會再跳授權而不是直接失敗。
-6. **② 立即寄一封**：信裡 Google Finance 項目的**漲跌幅有數字**（確認 `closeyest`／`changepct` 讀得到，不是「查無資料」）；範本「數據」分頁的 C 欄已換成 `=IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2))`、3 列匯率 C 欄都有數字；信裡匯率列有漲跌幅，來源欄寫「Google Finance；漲跌由 Yahoo … 補」。信件日期的星期是中文（例如「（週四）」），頁尾有「資料更新時間」。再按一次 **↻ 只更新數字與知識庫**：沒有收到新信，「日報紀錄」同一列的「更新時間」變新、「更新方式」是「手動更新」。「數據」分頁右邊出現淺灰底的 F–I（每列的實際現價、漲跌%、來源、更新時間）與 K–O（黃金、美債10年、BTC），A–E 公式沒變；`TYO:3350` 這種 C 欄空白的列，F 欄有數字、H 欄寫「Yahoo Finance 3350.T（Google Finance 查無資料，改用備援）」。
+6. **② 立即寄一封**：信裡 Google Finance 項目的**漲跌幅有數字**（確認 `closeyest`／`changepct` 讀得到，不是「查無資料」）；範本「數據」分頁的 C、E 欄已換成新公式（C 欄 `=IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(OR(F2="",LEFT(H2,14)="Google Finance"),"",F2)))`）、3 列匯率 C 欄都有數字；信裡匯率列有漲跌幅，來源欄寫「Google Finance；漲跌由 Yahoo … 補」。信件日期的星期是中文（例如「（週四）」），頁尾有「資料更新時間」。再按一次 **↻ 只更新數字與知識庫**：沒有收到新信，「日報紀錄」同一列的「更新時間」變新、「更新方式」是「手動更新」。「數據」分頁右邊出現淺灰底的 F–I（每列的實際現價、漲跌%、來源、更新時間）與 K–O（黃金、美債10年、BTC），A–E 公式沒變；`TYO:3350` 這種 Google 抓不到的列，F 欄有數字、H 欄寫「Yahoo Finance 3350.T（Google Finance 查無資料，改用備援）」，C 欄也顯示同一個數字；再按一次 ↻，F 欄是新抓的 Yahoo 數字（更新時間變新），不會停在上次的值。匯率列的 E 欄顯示 Yahoo 補的漲跌。
 7. 信裡的 AI 摘要沒有出現「⚠️ 自動檢查」提醒；有的話看是哪個數字對不上。
 8. **③ 開啟每日寄送** 與 **⑥ 秘書每小時處理**，隔天確認觸發器真的有跑（左側「執行作業」），「日報紀錄」的「更新方式」是「每日排程」。
 9. Stage 4：寄練習信（至少基本 3 封，最好 12 封都寄、照人的速度慢慢寄）、貼標籤、按 ⑤；對照 `sample-emails.md` 每封的「預期」（意圖、狀態、草稿）。再把其中一封重新貼「AI秘書」按一次 ⑤，確認**不會重複建立草稿、秘書紀錄也不會多一列**；寄出一封草稿、刪掉另一封草稿，再按 ⑤，確認狀態變成「已回覆」「已捨棄」。

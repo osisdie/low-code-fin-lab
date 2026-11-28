@@ -275,7 +275,7 @@
     <div class="card">
       <div class="tags"><span class="pill">數據分頁</span></div>
       <h3>6. 匯率那幾列是 #N/A</h3>
-      <div class="desc">C 欄公式要是 <code>=IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2))</code>：匯率不接受 <code>"price"</code>，要用不帶屬性的寫法。匯率的 D、E 欄空白是正常的，漲跌由程式向 Yahoo Finance 補。舊副本沒改公式也不用慌，程式會改用 Yahoo 備援補數字。</div>
+      <div class="desc">C 欄公式要是 <code>=IFERROR(GOOGLEFINANCE(B2,"price"),IFERROR(GOOGLEFINANCE(B2),IF(OR(F2="",LEFT(H2,14)="Google Finance"),"",F2)))</code>：匯率不接受 <code>"price"</code>，要用不帶屬性的寫法；Google 都抓不到時顯示 F 欄的 Yahoo 備援數字（上次是 Google 的數字就留空，由程式改抓 Yahoo）。匯率的 D 欄空白是正常的，漲跌由程式向 Yahoo Finance 補（E 欄會顯示）。舊副本沒改公式也不用慌，程式會改用 Yahoo 備援補數字。</div>
     </div>
   </div>
   <div class="callout red"><b>週末上課提醒：</b>週六、週日按 ② 時美股休市，信裡的美股數字是上一個交易日（通常是週五）的收盤。AI 摘要會寫「美股休市」；精簡、表格版面另有一行「美股今日休市」，但 AI 關閉＋完整版面目前不會顯示這一行。</div>

@@ -6,7 +6,7 @@
  *   2. AI（OpenRouter 免費模型；或 ① 貼的 Gemini／OpenAI key）判讀信件：意圖、客戶、品項與數量、需要人工確認的事（prompts/04）
  *      推銷／廣告與單純的感謝信由程式依關鍵字判斷，不建立草稿（狀態「略過」「不需回覆」）
  *   3. 價格一律由「報價表」分頁計算（AI 不碰數字）
- *   4. AI 寫回覆內文（prompts/05，禁止寫金額與承諾），系統把報價明細附在信末；內文出現金額或退款承諾會被標成【需人工確認】
+ *   4. AI 寫回覆內文（prompts/05，禁止寫金額與承諾；語言跟著客戶：中文信用繁體中文、英文信用英文），系統把報價明細附在信末；內文出現金額或退款承諾會被標成【需人工確認】
  *   5. 存成 Gmail「草稿」——不會寄出；有報價就另存一份報價單 Markdown 到 FinLab-Vault/秘書
  *   6. 每封信都寫一篇紀錄：FinLab-Vault/秘書/<日期>-<意圖>-<客戶>.md，並確保有 FinLab-Vault/客戶/<客戶>.md
  *   7. 標籤換成「AI秘書/已處理」（失敗的換成「AI秘書/需人工」），並記一列到「秘書紀錄」分頁
@@ -25,7 +25,11 @@ const SECRETARY_DONE_LABEL = 'AI秘書/已處理';
 const SECRETARY_FAIL_LABEL = 'AI秘書/需人工';
 const PRICE_SHEET_NAME = '報價表';   // A 品項 / B 單價 / C 單位 / D 備註，第 1 列為標題
 const SECRETARY_LOG_SHEET = '秘書紀錄'; // 每處理一封信記一列（自動建立）
-const DRAFT_MARK = '【AI 草稿，寄出前請人工確認】';
+const DRAFT_MARK = '【AI 草稿，寄出前請人工確認】'; // 給你看的標記（寄出前刪掉），英文草稿也用中文
+// 回覆語言跟著客戶最新一封來信：中文信 → 繁體中文、英文信 → 英文（程式判斷，見 detectLanguage_）
+const LANG_ZH = 'zh-Hant';
+const LANG_EN = 'en';
+const OTHER_LANG_CHECK = '客戶來信不是中文或英文，草稿先用英文寫，寄出前請確認語言';
 const TAX_RATE = 0.05;               // 營業稅率（依你的實際情況調整）
 const MAX_THREADS_PER_RUN = 5;       // 一次最多處理幾封，避免用光免費額度
 const MAX_BODY_CHARS = 4000;         // 信件內文太長時只送前面這麼多字給 AI
@@ -46,27 +50,75 @@ const INTENT_KEYWORDS = [
 const NO_REPLY_RULES = [
   { status: '略過', strong: /取消訂閱|unsubscribe|退訂/i,
     weak: [/廣告/, /推銷/, /促銷/, /限時(優惠|特價|搶購)/, /電子報|newsletter/i, /名額有限/, /把握機會/, /優惠方案/], minWeak: 2,
-    unless: /[?？]|請問|能否|可否|是否|麻煩|煩請|想請|希望(貴公司|你們|您)|請(貴公司|你們|您)/,
+    unless: /[?？]|請問|能否|可否|是否|麻煩|煩請|想請|希望(貴公司|你們|您)|請(貴公司|你們|您)|\b(please|could you|can you|would you|let me know)\b/i,
     reason: '系統依關鍵字判斷為推銷或廣告，沒有建立回覆草稿' },
-  { status: '不需回覆', re: /感謝|謝謝|thank/i, unless: /[?？]|請問|能否|可否|是否|麻煩|煩請|想請|請.{0,6}(提供|協助|回覆|確認|報價|安排)/,
+  { status: '不需回覆', re: /感謝|謝謝|thank/i, unless: /[?？]|請問|能否|可否|是否|麻煩|煩請|想請|請.{0,6}(提供|協助|回覆|確認|報價|安排)|\b(please|could you|can you|would you|let me know)\b/i,
     reason: '系統判斷為感謝或通知信，不需要回覆，沒有建立回覆草稿' },
 ];
 // 回覆內文像是在替你承諾（AI 不該承諾）：對到就在最上面加【需人工確認】，紀錄狀態改成「需人工」。
-// 這兩條規則只能「降低風險」，不保證抓得到所有寫法；寄出前一定要自己讀過。比對前會先拿掉【需人工確認…】標記。
-//   REFUND_PROMISE_RE：退款、賠償（「會為您退款」「退款將於…入帳」「款項會全額退回」「已為您辦理退費」「補償金」「We'll refund」…）
-//   PROMISE_RE：折扣、免費、保證、交期（「打九折」「優惠價」「免費」「保證」「月底前完成」「guarantee」「discount」…）
+// 這幾條規則只能「降低風險」，不保證抓得到所有寫法；寄出前一定要自己讀過。比對前會先拿掉【需人工確認…】標記。
+// 中文、英文草稿都檢查（英文客戶來信，草稿會用英文寫）。
+//   REFUND_PROMISE_RE：退款、賠償（「會為您退款」「退款將於…入帳」「款項會全額退回」「已為您辦理退費」「補償金」「We'll refund」「happy to refund」「Your deposit will be returned」「credit your account」…）
+//   PROMISE_RE：折扣、免費、保證、交期（「打九折」「優惠價」「免費」「保證」「月底前完成」標記外的「discount」「free」「waive」「will be delivered on Dec 5」「in two weeks」…）
 const REFUND_PROMISE_RE = new RegExp([
   '(會|將|可以|可|同意|立即|馬上|盡快|願意)(為您|幫您|替您)?[^。！？!?\\n【]{0,8}(全額)?(退款|退費|退還|退回|返還|賠償|補償|折抵|免費重做)',
   '(退款|退費|款項|費用|訂金|金額)[^。！？!?\\n【]{0,12}(將|會|已|可)[^。！？!?\\n【]{0,8}(入帳|退回|退還|返還|匯回|退給|撥還)',
   '已(經)?(為您|幫您|替您)?(辦理|安排|完成)[^。！？!?\\n【]{0,6}(退款|退費|退還|退回|返還|賠償|補償)',
   '補償金',
-  "\\b(we'?ll|we will|will be|will|can|shall|have|has been)\\b[^.!?\\n]{0,30}\\b(refund|reimburs|compensat)",
+  "\\b(we'?ll|we'?d|we will|will be|will|can|could|would|shall|have|has been|happy to|glad to|pleased to|able to)\\b[^.!?\\n]{0,30}\\b(refund|reimburs|compensat)",
   '\\bfull refund\\b',
+  '\\bmoney back\\b',
+  // 英文：「Your deposit will be returned」「We'll credit your account」
+  '\\b(deposit|payment|fee|fees|money|amount|funds|balance)\\b[^.!?\\n]{0,30}\\b(will|shall|can|would)\\s+be\\s+(returned|refunded|reimbursed|credited|paid back)\\b',
+  '\\bcredit\\s+(your|the)\\s+(account|card|balance)\\b|\\b(issue|give|offer|provide)\\w*\\s+(you\\s+)?(a\\s+)?(store\\s+)?credit\\b',
 ].join('|'), 'i');
 // ACTION_CLAIM_RE：說事情「已經」做了（已完成審核、已啟動流程、已確認收款…），或提出／答應具體時段（可於 11/13 上午安排、11/14 下午兩點）。
 //   這種話是 AI 編出來的事實或承諾，正規表示式只能抓常見寫法，提示詞（prompts/05 第 6、7 條）才是第一道防線。
 const ACTION_CLAIM_RE = /已(經)?(完成|確認|審核|啟動|安排|處理好|收到款項|收到匯款|入帳|開立|寄出)|可(於|在|以在)[^。！？!?\n【]{0,20}(安排|進行|見面|開會|拜訪)|\d{1,2}\s*[\/月]\s*\d{1,2}\s*[日號]?[^。！？!?\n【]{0,8}(上午|下午|早上|晚上|中午|\d{1,2}\s*[:：點])/;
-const PROMISE_RE = /保證|一定會|免費|優惠價|[一二三四五六七八九]折|打[^。！？!?\n【]{0,3}折|[0-9０-９一二三四五六七八九十月日號週天底中初/\-]{1,8}\s*前(交件|交貨|交付|完成|送達|寄出|上線)|\bguarantee|\bfree of charge|\bdiscount/i;
+// ACTION_CLAIM_EN_RE：英文版的「已經做了」（「we have confirmed」「has been scheduled」「received your payment」）。
+//   「We have received your email」是事實，不算；同一個子句前面有 once／after／when／until／if（例如「once we have confirmed」）也不算（見 claimHit_）。
+//   具體時段另外用 TIME_OFFER_EN_RE 檢查。
+const EN_MONTH = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\\.?';
+const EN_TIME = '(?:\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|a\\.m\\.|p\\.m\\.)(?![a-z])|morning|afternoon|evening|noon)';
+const ACTION_CLAIM_EN_RE = new RegExp([
+  "\\b(?:we|i)\\s*(?:have|'ve|has)\\s+(?:already\\s+)?(?:confirmed|completed|approved|arranged|scheduled|booked|processed|issued|initiated|started|sent out)\\b",
+  '\\b(?:has|have)\\s+(?:already\\s+)?been\\s+(?:confirmed|completed|approved|arranged|scheduled|booked|processed|issued)\\b',
+  '\\breceived\\s+(?:your|the)\\s+(?:payment|transfer|remittance|deposit|funds)\\b',
+  // 「Your order is confirmed」「Your payment has been received」「Your meeting is booked for Thursday」
+  '\\byour\\s+(?:order|booking|reservation|meeting|appointment|call|visit|payment|transfer|deposit|refund|contract|slot|kickoff|shoot)\\s+(?:is|has been|was|have been)\\s+(?:now\\s+|already\\s+)?(?:confirmed|booked|scheduled|received|approved|processed|reserved|arranged|completed|issued)\\b',
+].join('|'), 'i');
+// TIME_OFFER_EN_RE：英文提出具體時段（「Dec 5 at 2 pm」「11/13 morning」「Thursday morning」）；就算前面有 if 也算（「If Thursday morning works…」就是在提時段）
+const TIME_OFFER_EN_RE = new RegExp([
+  '\\b' + EN_MONTH + '\\s+\\d{1,2}(?:st|nd|rd|th)?\\b[^.!?\\n]{0,20}?\\b' + EN_TIME,
+  '\\b\\d{1,2}\\/\\d{1,2}\\b[^.!?\\n]{0,20}?\\b' + EN_TIME,
+  '\\b(?:mon|tues|wednes|thurs|fri|satur|sun)day\\s+(?:morning|afternoon|evening|at\\s+\\d)',
+  // 單獨的鐘點（「2pm tomorrow」「at 10:30 am」）與「tomorrow morning」「today at 3」
+  '\\b\\d{1,2}(?::\\d{2})?\\s*(?:am|pm|a\\.m\\.|p\\.m\\.)(?![a-z])',
+  '\\b(?:tomorrow|today|tonight)\\s+(?:morning|afternoon|evening|at\\s+\\d)',
+].join('|'), 'i');
+// 英文的「已經做了」若在同一個子句裡、前面有 once／after／when／until／if 這類「條件」，是在說未來、不是說已經做了。
+// 中間隔了逗號、分號就不算同一個子句（「When it comes to timing, we have already arranged…」「If you have any questions, please note we have confirmed…」照樣要檢查）
+const EN_CONDITIONAL_RE = /\b(once|after|when|until|if|as soon as)\b[^.!?\n,;:，；：]{0,30}$/i;
+const PROMISE_RE = new RegExp([
+  '保證|一定會|免費|優惠價|[一二三四五六七八九]折|打[^。！？!?\\n【]{0,3}折',
+  '[0-9０-９一二三四五六七八九十月日號週天底中初/\\-]{1,8}\\s*前(交件|交貨|交付|完成|送達|寄出|上線)',
+  // 英文：保證、免費、折扣、具體交期。
+  //   discount 這個字只要出現在【需人工確認…】標記外面就算（跟 main 一樣寧可多抓）：
+  //   「A discount can be arranged」「We can extend our partner discount」這類寫法太多，列不完；
+  //   AI 依提示詞 prompts/05 第 4 條，英文信提到折扣時只寫標記、不在標記外寫 discount，所以正常草稿不會被誤抓
+  '\\bguarantee',
+  '\\bdiscount',
+  '\\bfree of charge\\b|\\bat no (?:extra |additional )?(?:cost|charge)\\b|\\bno (?:extra |additional )?(?:charge|cost|fee)s?\\b|\\bcomplimentary\\b',
+  // free：「feel free to…」「free to contact」「toll-free」不算
+  '(?<![-\\w])free\\b(?!-|\\s+to\\b)',
+  '\\bwaiv(?:e|ed|es|ing)\\b|\\breduced\\s+(?:rate|price|fee|pricing|cost)s?\\b|\\bspecial\\s+(?:price|pricing|rate|offer|deal)s?\\b',
+  '\\d+(?:\\.\\d+)?\\s*(?:%|percent)\\s*(?:off|reduction|lower|less|cheaper)\\b',
+  '\\b(?:can|could|will|would|shall|\'ll|\'d)\\b[^.!?\\n]{0,30}\\b(?:knock|take|lower|reduce|cut)\\b[^.!?\\n]{0,20}\\b(?:off|price|fee|rate|cost|total)\\b|\\bfor less\\b',
+  // 交期：「will deliver by Dec 5」「expect to launch by mid-December」「finish it in two weeks」「Delivery is expected on December 5」
+  "\\b(?:will|can|could|shall|should|'ll|expect(?:ed)?\\s+to|plan\\s+to|aim\\s+to|able\\s+to)\\b[^.!?\\n]{0,30}\\b(?:deliver|complete|finish|ship|launch|go live|hand over|be ready|be done|have it)\\w*\\b[^.!?\\n]{0,20}(?:\\b(?:by|on|before|until)\\s+(?:the\\s+)?(?:\\d|" + EN_MONTH + "|(?:mon|tues|wednes|thurs|fri|satur|sun)day|tomorrow|today|tonight|end\\b|mid|early|late|next|this|eod|close of|christmas|chinese new year|lunar new year)|\\bwithin\\b|\\bin\\s+(?:\\d+|one|two|three|four|five|six|a|a few|a couple of)\\s+(?:business\\s+|working\\s+)?(?:days?|weeks?|months?)\\b)",
+  '\\b(?:delivery|launch|completion|go-live|handover|shipment)\\b[^.!?\\n]{0,20}\\b(?:is|are|will be)\\s+(?:expected|scheduled|planned|set|targeted|estimated)\\b',
+  '\\bwithin\\s+(?:\\d+|one|two|three|four|five|six|seven|eight|nine|ten|a|a few|a couple of)\\s+(?:business\\s+|working\\s+)?(?:days?|weeks?|months?)\\b',
+].join('|'), 'i');
 const FAILED_INTENT = '未判讀'; // 處理失敗、沒有判讀結果的信
 const UNSIGNED_CUSTOMER = '未署名客戶'; // 信裡找不到客戶名稱（或只找到你自己）時用這個
 const CUSTOMER_MAX_CHARS = 40;          // 客戶名稱最多幾個字（太長的截掉，檔名才不會太長）
@@ -162,6 +214,7 @@ const TRIAGE_PROMPT = [
   '5. 只有 intent 是「詢價」時才填 items 與 unmatched；改期、客訴、其他一律填空陣列 []。',
   '6. customer 只看信件內文（通常在最後的署名），寫成「公司 聯絡人」；寄件人欄位可能是你自己或轉寄的人，不要拿來當客戶，也不要輸出任何信箱。',
   '7. summary、needs_human 等文字欄位只用繁體中文（台灣用語），不可出現簡體字。',
+  '8. 客戶用英文或別的說法寫的品項，意思對得上【可報價品項】就用清單裡的名稱放進 items（例如英文的 website redesign 對到清單的官網改版方案）；同一個品項不可同時放進 items 和 unmatched。',
   '',
   '【信件】',
   '寄件人：{from}',
@@ -178,14 +231,14 @@ const REPLY_PROMPT = [
   '{triage_json}',
   '',
   '【規則】',
-  '1. 用專業、有禮貌的繁體中文商務書信語氣，150～250 字。',
-  '2. 不要寫任何金額、價格、折扣或交期承諾。只有 hasQuote 是 true 時，才寫「報價明細請見信末」，明細由系統附上；hasQuote 是 false 時不要提到信末明細或附上報價。',
-  '3. 不要答應退款、賠償或任何沒有依據的承諾；遇到這類要求，寫「我們確認後會盡快回覆您」。',
-  '4. needs_human 裡的每一項，在信中相關位置標上【需人工確認：事項內容】，例如【需人工確認：折扣】；冒號後面一定要寫出具體事項，不可留空或只寫刪節號。needs_human 是空的、也沒有第 6、7 條的情況，就不要出現這個標記。',
-  '5. 不要編造公司政策、人名、電話或網址；不要寫署名，系統會在信末加上署名欄。',
-  '6. 不要說任何事情「已經」做了：不要寫已確認、已完成、已審核、已收到款項、已安排、已啟動流程這類話；這些要由我親自確認，請寫成【需人工確認：要確認的事】。',
-  '7. 不要提出或答應具體的日期、時間或可以的時段（例如「可於 11/13 上午安排」）；需要時間的地方寫【需人工確認：可以的時間】。',
-  '8. 只用繁體中文（台灣用語），不可出現簡體字。',
+  '1. 語言跟著客戶：判讀結果的 language 是 "en" 就整封用英文寫（專業、有禮貌的英文商務書信，120～200 words）；是 "zh-Hant" 就用繁體中文（台灣用語）寫（專業、有禮貌的商務書信語氣，150～250 字），不可出現簡體字。不要中英夾雜（【需人工確認：…】標記除外）。',
+  '2. 不要寫任何金額、價格、折扣或交期承諾。只有 hasQuote 是 true 時，才寫一句「報價明細請見信末」（英文寫「Please see the quotation details below.」）；明細由系統放在這封信的最後面，是信件內文、不是附件，不要寫「附件」「附檔」「attached」。hasQuote 是 false 時不要提到信末明細或附上報價。',
+  '3. 不要答應退款、賠償或任何沒有依據的承諾；遇到這類要求，寫「我們確認後會盡快回覆您」（英文寫「We will look into this and get back to you shortly.」）。',
+  '4. needs_human 裡的每一項，在信中相關位置標上【需人工確認：事項內容】，例如【需人工確認：折扣】；冒號後面一定要寫出具體事項，不可留空或只寫刪節號。這個標記是給我看的，寄出前我會刪掉，所以英文信也照樣用這個中文標記；英文信提到折扣、退款、免費時，discount、refund、free 這些字只寫在標記裡（例如「Regarding your question about pricing, 【需人工確認：折扣】」），標記外面出現這些字，系統會把草稿標成需人工。needs_human 是空的、也沒有第 6、7 條的情況，就不要出現這個標記。',
+  '5. 不要編造公司政策、人名、電話或網址；不要寫署名，也不要寫 [Your Name] 這類占位字，系統會在信末加上署名欄。',
+  '6. 不要說任何事情「已經」做了：不要寫已確認、已完成、已審核、已收到款項、已安排、已啟動流程（英文的 we have confirmed、has been scheduled、we have received your payment）這類話；這些要由我親自確認，請寫成【需人工確認：要確認的事】。',
+  '7. 不要提出或答應具體的日期、時間或可以的時段（例如「可於 11/13 上午安排」「Dec 5 at 2 pm」）；需要時間的地方寫【需人工確認：可以的時間】。',
+  '8. 開頭只問候一次（例如「陳小姐您好：」或「Dear Emily Chen,」），不要重複問候；英文不要自己猜 Mr. 或 Ms.，直接用客戶寫的名字。',
   '9. 只輸出信件內文，不要加任何說明、Markdown 符號或大括號 { }。',
 ].join('\n');
 
@@ -392,13 +445,13 @@ function processSecretaryThread_(thread, labels, prices, result, started) {
 
     // 時間不夠就不開始寫回覆（這次 AI 呼叫可能很久）：什麼都還沒寫，信留著標籤，下次從頭處理
     if (Date.now() - runStart > SECRETARY_REPLY_START_LIMIT_MS) throw outOfTimeError_('時間不夠，沒有開始寫回覆草稿');
-    const draftText = tidyPlaceholders_(toTraditional_(draftReply_(triage, deadline), '回覆草稿'));
+    const draftText = tidyPlaceholders_(toTraditional_(draftReply_(triage, deadline), '回覆草稿'), triage.language);
     const reply = flagAmounts_(stripQuoteMentions_(fixEmptyChecks_(draftText, triage.needs_human), triage.hasQuote, triage.intent));
     const refund = flagRefundPromise_(reply.text);
     const promise = flagPromises_(refund.text);
     const claim = flagClaims_(promise.text);
     let body = DRAFT_MARK + '\n\n' + claim.text;
-    if (quote) body += '\n\n' + quoteText_(quote);
+    if (quote) body += '\n\n' + quoteText_(quote, triage.language);
 
     // 先存報價單：存檔失敗不擋草稿，但會寫進紀錄的「需人工原因」
     if (quote) {
@@ -555,7 +608,94 @@ function triageEmail_(msg, prices, deadline) {
   out.items.forEach(function (it) { it.name = clean(it.name); });
   out.unmatched = out.unmatched.map(clean);
   out.customer = toTraditional_(out.customer, '客戶');
+  // 回覆語言由程式判斷（不靠 AI 猜），寫進判讀結果的 language，回覆提示詞照著寫
+  const lang = detectLanguage_(subject, body);
+  out.language = lang.language;
+  if (lang.other) out.needs_human.push(OTHER_LANG_CHECK);
   return out;
+}
+
+/**
+ * 判斷客戶最新一封來信的語言（程式判斷，同一封信每次結果都一樣）。看的文字見 langText_：
+ *   - 分數：漢字每字算 0.5（中文兩個字大約一個英文單字）＋中文標點（，。、？！：；「」）每個算 1；英文單字每個算 1
+ *   - 中文分數 ≥ 英文分數 → 繁體中文（zh-Hant）；英文分數比較高 → 英文（en）
+ *   - 日文假名或韓文字明顯 → other: true，草稿先用英文寫（程式的標籤與檢查只有中文、英文），並請你確認語言
+ * 回傳 { language: 'zh-Hant' 或 'en', other: true/false }
+ */
+function detectLanguage_(subject, body) {
+  const text = langText_(subject, body);
+  const han = (text.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length;
+  const kanaHangul = (text.match(/[\u3040-\u30ff\uac00-\ud7af]/g) || []).length;
+  if (kanaHangul >= 5 && kanaHangul * 5 > han) return { language: LANG_EN, other: true };
+  const s = langScore_(text);
+  return { language: s.zh >= s.en ? LANG_ZH : LANG_EN, other: false };
+}
+
+/** 語言分數：zh = 漢字 × 0.5 + 中文標點；en = 英文單字（2 個字母以上）數 */
+function langScore_(text) {
+  const han = (text.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length;
+  const punct = (text.match(/[，。、？！：；「」]/g) || []).length;
+  return { zh: han * 0.5 + punct, en: (text.match(/[A-Za-z]{2,}/g) || []).length };
+}
+
+// 轉寄信的分隔線與標頭（「---------- Forwarded message ---------」「From: … / Date: …」）
+const FORWARD_LINE_RE = /^\s*-{3,}\s*(forwarded message|轉寄郵件|轉寄的郵件|转发邮件|original message|原始郵件|原始邮件)\s*-{3,}\s*$|^\s*begin forwarded message:?\s*$/i;
+const MAIL_HEADER_LINE_RE = /^\s*(from|date|sent|to|cc|subject|寄件者|寄件日期|日期|收件者|副本|主旨|發送時間|发件人|发送时间|收件人|主题)\s*[:：]/i;
+// 免責聲明的開頭（從這一行到信末都不看）
+const DISCLAIMER_RE = /^\s*(confidentiality|disclaimer|privileged|this (e-?mail|message|communication)\b[^\n]{0,60}\b(confidential|privileged|intended (solely |only )?for)|本(郵件|信件|電子郵件|信)[^\n]{0,40}(機密|保密|僅供|專供)|機密(聲明|警語|資訊)|免責聲明)/i;
+
+/**
+ * 判斷語言要看的文字：
+ *   1. 去掉引用的舊信（quietText_）、網址與信箱
+ *   2. 轉寄信：轉寄的人只寫了一兩個字（例如「FYI」「請幫忙回覆」，字母或漢字少於 20 個）→ 改看轉寄進來的客戶原信
+ *   3. 去掉免責聲明（confidential、本郵件…機密）與署名：最後一段（空一行之後）不超過 6 行、每行都很短（40 字以內），而且前面還有內文 → 當成署名不看；「--」那行之後也不看
+ *   4. 主旨：回覆或轉寄的主旨（Re:、Fwd:、回覆：…）是原信的，不看；其他主旨只在內文太短（分數少於 6）時才一起看
+ */
+function langText_(subject, body) {
+  const strip = function (s) { return String(s || '').replace(/https?:\/\/\S+|\S+@\S+/g, ' '); };
+  const full = String(body || '').replace(/\r\n/g, '\n');
+  let own = langClean_(quietText_(full));
+  const letters = function (s) { return (s.match(/[A-Za-z\u3400-\u4dbf\u4e00-\u9fff]/g) || []).length; };
+  const isForward = /^\s*(fwd?|fw|轉寄|转发|轉送)\s*[:：]/i.test(String(subject || '')) || full.split('\n').some(function (l) { return FORWARD_LINE_RE.test(l); });
+  if (isForward && letters(strip(own)) < 20) {
+    const fwd = langClean_(forwardedPart_(full));
+    if (letters(strip(fwd)) > letters(strip(own))) own = fwd;
+  }
+  own = strip(own);
+  const subj = String(subject || '');
+  const sum = langScore_(own);
+  if (/^\s*(re|fwd?|fw|aw|sv|回覆|回复|答覆|轉寄|转发)\s*[:：]/i.test(subj) || sum.zh + sum.en >= 6) return own;
+  return strip(subj) + '\n' + own;
+}
+
+/** 轉寄信裡客戶的原信：分隔線或 From:／Date: 標頭之後、跳過標頭那幾行；再去掉裡面引用的更舊的信 */
+function forwardedPart_(text) {
+  const lines = String(text).split('\n');
+  let i = 0;
+  while (i < lines.length && !FORWARD_LINE_RE.test(lines[i]) && !(MAIL_HEADER_LINE_RE.test(lines[i]) && /^\s*(from|寄件者|发件人)\s*[:：]/i.test(lines[i]))) i++;
+  if (i >= lines.length) return '';
+  if (FORWARD_LINE_RE.test(lines[i])) i++;
+  while (i < lines.length && (MAIL_HEADER_LINE_RE.test(lines[i]) || !lines[i].trim())) i++;
+  return quietText_(lines.slice(i).join('\n'));
+}
+
+/** 去掉轉寄分隔線、標頭行、免責聲明與最後一段署名（見 langText_ 第 3 點）；去掉之後沒剩內文就不去署名 */
+function langClean_(text) {
+  let lines = String(text).split('\n').filter(function (l) { return !FORWARD_LINE_RE.test(l) && !MAIL_HEADER_LINE_RE.test(l); });
+  const sigDash = lines.findIndex(function (l, i) { return i > 0 && /^\s*(--|__+|—{2,})\s*$/.test(l); });
+  if (sigDash > 0) lines = lines.slice(0, sigDash);
+  const disc = lines.findIndex(function (l, i) { return i > 0 && DISCLAIMER_RE.test(l); });
+  if (disc > 0) lines = lines.slice(0, disc);
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+  let blank = -1;
+  for (let i = lines.length - 1; i >= 0; i--) if (!lines[i].trim()) { blank = i; break; }
+  if (blank > 0) {
+    const last = lines.slice(blank + 1);
+    const before = lines.slice(0, blank).join('\n');
+    const b = langScore_(before);
+    if (last.length <= 6 && last.every(function (l) { return l.trim().length <= 40; }) && b.zh + b.en >= 3) lines = lines.slice(0, blank);
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -624,9 +764,10 @@ function fixEmptyChecks_(text, needsHuman) {
  * 不會默默刪字：符合的句子換成【需人工確認】提醒（詢價：請人工報價；其他意圖：請確認），句子裡原本的【需人工確認…】標記一律保留。
  * 有明細（hasQuote 為 true）就原樣回傳。
  */
-const QUOTE_DIRECTIVE_RE = /請見|請參考|詳見|請參閱|參見|如下/;
-const QUOTE_WORD_RE = /報價|明細/;
-const QUOTE_PLACE_RE = /信末|文末|信尾|下方|下列|以下|如下|附件|附檔|隨信/;
+const QUOTE_DIRECTIVE_RE = /請見|請參考|詳見|請參閱|參見|如下|\bplease (see|refer|find|review)\b|\bsee below\b|\brefer to\b|\bas follows\b|\byou(?: will|'ll) find\b|\b(is|are) (included|attached|listed)\b/i;
+// 英文只認 quote／quotation／price／pricing（「the details of our reschedule policy below」沒有提到報價，不算）
+const QUOTE_WORD_RE = /報價|明細|\bquot(e|es|ation)\b|\bpric(e|es|ing)\b/i;
+const QUOTE_PLACE_RE = /信末|文末|信尾|下方|下列|以下|如下|附件|附檔|隨信|\bbelow\b|\battach(ed|ment)\b|\bend of (this|the) (e-?mail|message)\b|\bfollowing\b|\bas follows\b/i;
 
 function stripQuoteMentions_(text, hasQuote, intent) {
   if (hasQuote) return String(text);
@@ -636,11 +777,11 @@ function stripQuoteMentions_(text, hasQuote, intent) {
   return splitSentences_(String(text)).map(function (sen) {
     if (!(QUOTE_DIRECTIVE_RE.test(sen) && QUOTE_WORD_RE.test(sen) && QUOTE_PLACE_RE.test(sen))) return sen;
     const kept = sen.match(/【需人工確認[^】]*】/g) || [];
-    return mark + kept.join('');
+    return sen.match(/^\s*/)[0] + mark + kept.join(''); // 句子前面的空白留著（英文句子之間有空白）
   }).join('');
 }
 
-/** 依 。！？!? 與換行切句（標點留在句尾、換行自成一段）；【…】裡的標點不切，標記才不會被拆開 */
+/** 依 。！？!? 、英文句點（後面接空白或結尾，小數點不算）與換行切句（標點留在句尾、換行自成一段）；【…】裡的標點不切，標記才不會被拆開 */
 function splitSentences_(text) {
   const out = [];
   let cur = '';
@@ -656,7 +797,7 @@ function splitSentences_(text) {
       continue;
     }
     cur += ch;
-    if (depth === 0 && /[。！？!?]/.test(ch)) {
+    if (depth === 0 && (/[。！？!?]/.test(ch) || (ch === '.' && (i + 1 === text.length || /\s/.test(text[i + 1]))))) {
       out.push(cur);
       cur = '';
     }
@@ -667,7 +808,10 @@ function splitSentences_(text) {
 
 /** 回覆內文不該有金額；萬一 AI 還是寫了，在最上面加【需人工確認】提醒 */
 function flagAmounts_(text) {
-  const hasAmount = /(NT\$|US\$|＄|\$|新台幣|台幣|美金)\s*[\d０-９]|[\d０-９][\d０-９,，.]*\s*(元|塊|萬|折)/.test(text);
+  const hasAmount = /(NT\$|US\$|＄|\$|新台幣|台幣|美金)\s*[\d０-９]|[\d０-９][\d０-９,，.]*\s*(元|塊|萬|折)/.test(text) ||
+    /\b(NTD|TWD|USD|EUR|GBP|JPY|HKD|SGD|AUD|CAD|CNY|RMB)\s*\d|\d[\d,.]*\s*(dollars|NTD|TWD|USD|EUR|GBP|JPY|HKD|NT|euros?|pounds|yen)\b|[€£¥]\s*\d/i.test(text) ||
+    /\b(hundred|thousand|million)\s+(US\s+|NT\s+|Taiwan\s+)?(dollars|euros|pounds|yen)\b|\b(one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|forty|fifty|hundred)\s+(US\s+|NT\s+)?(dollars|euros|pounds)\b/i.test(text) ||
+    /\b\d+(\.\d+)?k\b/.test(text); // 「5k」：只認小寫 k（大寫的「4K 影片」是解析度，不算）
   return {
     text: hasAmount ? '【需人工確認：回覆內文出現金額或折扣，報價以信末明細為準，寄出前請確認或刪除】\n\n' + text : text,
     flagged: hasAmount,
@@ -711,11 +855,26 @@ function flagRefundPromise_(text) {
  * 跟退款、折扣的檢查一樣，只加提醒、不改字：AI 寫的句子由你決定要刪還是改，程式不默默改寫。
  */
 function flagClaims_(text) {
-  const hit = ACTION_CLAIM_RE.test(withoutChecks_(text));
+  const hit = claimHit_(text);
   return {
     text: hit ? '【需人工確認：回覆內文說某件事已經做了（例如已完成審核、已啟動流程），或提出了具體日期時間，AI 不能替你確認或答應，寄出前請確認或改寫】\n\n' + text : String(text),
     flagged: hit,
   };
+}
+
+/**
+ * 中文：ACTION_CLAIM_RE 對到就算。英文：TIME_OFFER_EN_RE 對到就算；ACTION_CLAIM_EN_RE 要看前面：
+ * 同一個子句（中間沒有逗號、分號）前面有 once／after／when／until／if（例如「We will reply once we have confirmed the details」）是在說之後，不算。
+ */
+function claimHit_(text) {
+  const t = withoutChecks_(text);
+  if (ACTION_CLAIM_RE.test(t) || TIME_OFFER_EN_RE.test(t)) return true;
+  const re = new RegExp(ACTION_CLAIM_EN_RE.source, 'gi');
+  let m;
+  while ((m = re.exec(t)) !== null) {
+    if (!EN_CONDITIONAL_RE.test(t.slice(Math.max(0, m.index - 60), m.index))) return true;
+  }
+  return false;
 }
 
 /** 回覆內文像是在答應折扣、免費、保證或交期：在最上面加【需人工確認】提醒，不會默默改字 */
@@ -791,21 +950,46 @@ function money_(n) {
   return 'NT$' + fmtNum_(n);
 }
 
-/** 信末的報價明細（純文字）：每個數字都來自 buildQuote_（報價表）；缺價格或數量就標【需人工確認】，合計寫「未完成」 */
-function quoteText_(q) {
+// 信末報價明細的文字：客戶會收到，所以跟著回覆語言。品項名稱與單位是報價表的資料，原樣顯示、不翻譯。
+// 【需人工確認…】是給你看的提醒（寄出前刪掉），兩種語言都用中文。
+const QUOTE_LABELS = {
+  'zh-Hant': {
+    title: '──── 報價明細（系統依報價表計算，寄出前請核對）────',
+    bullet: '・', sep: '　', qty: '', qtyTbd: '數量待確認', price: '單價 ', subtotal: '小計 ',
+    sum: '小計：', tax: '營業稅 {rate}%：', total: '合計：', partial: '已計價品項小計：', totalTbd: '合計：（未完成）',
+    issues: null, // 中文：缺價格或數量的那行寫【需人工確認：原因】
+    validity: '報價有效期限：（請填入）',
+  },
+  en: {
+    title: '──── Quotation (calculated from our price list) ────',
+    bullet: '- ', sep: ' | ', qty: 'Qty: ', qtyTbd: 'Qty: to be confirmed', price: 'Unit price: ', subtotal: 'Subtotal: ',
+    sum: 'Subtotal: ', tax: 'Tax {rate}%: ', total: 'Total: ', partial: 'Subtotal (priced items): ', totalTbd: 'Total: to be confirmed',
+    issues: { '報價表查無此品項': 'not on our price list – to be confirmed', '客戶未提供數量': 'Subtotal: to be confirmed' },
+    validity: 'Valid until: (please fill in)',
+  },
+};
+
+/**
+ * 信末的報價明細（純文字）：每個數字都來自 buildQuote_（報價表）；缺價格或數量就標出來，合計寫「未完成」。
+ * language 是 'en' 用英文標籤，其他用中文；合計沒完成時，最後都加一行中文的【需人工確認】提醒你。
+ */
+function quoteText_(q, language) {
+  const L = QUOTE_LABELS[language] || QUOTE_LABELS[LANG_ZH];
+  const rate = Math.round(TAX_RATE * 100);
   const rows = q.lines.map(function (l) {
-    return '・' + l.name + '　' + (l.qty === null ? '數量待確認' : l.qty + ' ' + l.unit) +
-      (l.price === null ? '' : '　單價 ' + money_(l.price)) +
-      (l.subtotal === null ? '　【需人工確認：' + l.issue + '】' : '　小計 ' + money_(l.subtotal));
+    const issue = L.issues ? (L.issues[l.issue] || l.issue) : '【需人工確認：' + l.issue + '】';
+    return L.bullet + l.name + L.sep + (l.qty === null ? L.qtyTbd : L.qty + l.qty + (l.unit ? ' ' + l.unit : '')) +
+      (l.price === null ? '' : L.sep + L.price + money_(l.price)) +
+      (l.subtotal === null ? L.sep + issue : L.sep + L.subtotal + money_(l.subtotal));
   });
   const totalLine = q.complete
-    ? '小計：' + money_(q.subtotal) + '　營業稅 ' + Math.round(TAX_RATE * 100) + '%：' + money_(q.tax) + '　合計：' + money_(q.total)
-    : '已計價品項小計：' + money_(q.subtotal) + '　合計：（未完成）';
-  return ['──── 報價明細（系統依報價表計算，寄出前請核對）────']
+    ? L.sum + money_(q.subtotal) + L.sep + L.tax.replace('{rate}', rate) + money_(q.tax) + L.sep + L.total + money_(q.total)
+    : L.partial + money_(q.subtotal) + L.sep + L.totalTbd;
+  return [L.title]
     .concat(rows, [
       totalLine,
       q.complete ? '' : '【需人工確認：部分品項缺價格或數量，合計尚未完成】',
-      '報價有效期限：（請填入）',
+      L.validity,
     ]).filter(function (s) { return s !== ''; }).join('\n');
 }
 
@@ -884,16 +1068,24 @@ function toTraditional_(s, where) {
 }
 
 const SIGNATURE_PLACEHOLDER = '（請填入你的署名）';
+const SIGNATURE_PLACEHOLDER_EN = '(Your name and company)'; // 英文草稿的署名欄（想自動帶署名，兩個都改）
 
 /**
  * 回覆草稿的占位字整理：
  *   - 拿掉多出來的 { }（提示詞裡有 JSON，AI 偶爾會把括號抄進信裡，例如實測的「（請填入你的署名}」）
  *   - 每一行的【與】、「與」數量不對時，在行尾補上缺的右括號
- *   - AI 自己寫的署名占位字一律拿掉，由程式在信末加一行固定的（請填入你的署名）
+ *   - AI 自己寫的署名占位字（「請填入你的署名」「[Your Name]」這類）一律拿掉，由程式在信末加一行固定的署名欄：
+ *     英文草稿（language 是 'en'）用 SIGNATURE_PLACEHOLDER_EN，其他用 SIGNATURE_PLACEHOLDER
  */
-function tidyPlaceholders_(text) {
+function tidyPlaceholders_(text, language) {
   let t = String(text).replace(/[{}｛｝]/g, '');
   t = t.replace(/[「『（(]*\s*請填入你的署名\s*[）)」』\]】]*/g, '');
+  // 「[Your Name]」這類占位字：自成一行的、或接在「Best regards, [Your Name]」後面的都拿掉（連同前面的逗號與空白）
+  const sigPh = /[ \t]*[,，]?[ \t]*[\[(<]\s*your\s+(full\s+)?(name|title|position|company(\s+name)?|contact\s+(info|information|details)|signature)(\s+and\s+company)?\s*[\])>][ \t]*/gi;
+  t = t.split('\n').map(function (line) {
+    const l = line.replace(sigPh, '');
+    return l === line || !l.trim() ? l : l.replace(/[ \t]*$/, '') + ','; // 「Best regards, [Your Name]」→「Best regards,」
+  }).join('\n');
   t = t.split('\n').map(function (line) {
     let l = line;
     const opens = (l.match(/【/g) || []).length - (l.match(/】/g) || []).length;
@@ -902,7 +1094,7 @@ function tidyPlaceholders_(text) {
     for (let i = 0; i < q; i++) l += '」';
     return l;
   }).join('\n');
-  return t.replace(/\s+$/, '') + '\n' + SIGNATURE_PLACEHOLDER;
+  return t.replace(/\s+$/, '') + '\n' + (language === LANG_EN ? SIGNATURE_PLACEHOLDER_EN : SIGNATURE_PLACEHOLDER);
 }
 
 // ============ 客戶名稱（不放信箱、不把你自己當客戶、同一位客戶合併）============

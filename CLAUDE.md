@@ -16,7 +16,7 @@
 - repo 是**公開的通用開源教材**：價格、開課日期、場地、主辦單位、講師個資、名單、範本 Sheet 實際連結只能放 `docs/instructor/`。
 
 ## 結構
-`docs/student/`（學員講義）、`docs/instructor-template/`（去敏講師範本；**開課後才公開，目前在 .gitignore**）、`docs/instructor/`（實際版，gitignored，永不公開）、`lab-assets/`（apps-script、sheet-template、prompts、obsidian-vault、secretary）、`slides/`。README 目錄結構需與實際檔名一致。
+`docs/student/`（學員講義）、`docs/instructor-template/`（去敏講師範本；**已公開**，每次修改都要維持去敏：不得放入日期、場地、主辦單位、講師個資、名單、真實連結或代碼，改用 `<…>` placeholder）、`docs/instructor/`（實際版，gitignored，永不公開）、`lab-assets/`（apps-script、sheet-template、prompts、obsidian-vault、secretary）、`slides/`。README 目錄結構需與實際檔名一致。
 - 會同步的內容：`prompts/03–05` ↔ `Code.gs`／`Secretary.gs` 的提示詞常數；`obsidian-vault/` 的起始檔 ↔ `Vault.gs` 的 `STARTER_FILES`。修改請兩邊一起改。
 - 範例 vault 的 `.obsidian/` 只收 `daily-notes.json`、`templates.json`、`graph.json`。
 

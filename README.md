@@ -5,6 +5,7 @@
 > 對象：投資人、老闆／主管、財會與金融從業人員、想開始學習 AI Agent 的人。**全程使用免費資源。**
 
 這個 repo 是課程教材庫（學員講義、講師教案範本、簡報），也包含可直接使用的 Google Apps Script 與範例 Obsidian vault。
+首梯次已開課完畢，去敏後的講師教案範本（`docs/instructor-template/`）也已公開，想自己開課的講師可以直接套用。
 起點是講師在 Grok Automation 使用的「龍蝦財經」prompt；因為學生不一定訂閱 Grok，我們改用免費工具重做一遍。
 
 ## 課程一覽（4 小時）
@@ -37,7 +38,7 @@ docs/student/
   student-free-tools-menu.md          免費工具選單、Markdown 檢視器比較、「免費的真相」
   student-security-gmail-keys.md      Gmail 授權、API key、客戶資料與知識庫保護
   img/                                journey-map.svg（路線圖）與編號截圖（stage2-template-*：三種版面樣張；stage3-*：Obsidian 實機）
-docs/instructor-template/             講師教案「去敏範本」（時間表、教案、口白稿、彩排 checklist）——開課後公開，目前僅在講師本機
+docs/instructor-template/             講師教案「去敏範本」（時間表、教案、口白稿、彩排 checklist、硬漢筆記；見其 README）
 docs/instructor/                      （本機專用，被 .gitignore 忽略，永不公開）實際版：日期、場地、範本連結
 lab-assets/
   apps-script/                        Code.gs（選單、今日總覽）、Templates.gs（三種版面）、Vault.gs（知識庫）、Secretary.gs（秘書）、appsscript.json、步驟
@@ -56,8 +57,8 @@ slides/
 **給學員**：覺得路很長？先看 [一張圖看懂全程](docs/student/student-journey-map.md)（[網頁版](slides/journey-map.html)）。接著照順序讀 `docs/student/student-stage-0-concepts.md` → `stage-1` → `stage-2` → `stage-3-obsidian` → `stage-4-secretary`。上課主檔是 [`slides/handbook.html`](slides/handbook.html)。
 
 **給講師**：
-1. 講師教案（時間表、口白稿、彩排 checklist）的去敏範本 `docs/instructor-template/` 預計**開課後公開**；在那之前只放在講師本機。
-   開課時複製到本機 `docs/instructor/`（被 `.gitignore` 忽略）再填入實際值：`cp -r docs/instructor-template/. docs/instructor/`
+1. 講師教案（時間表、口白稿、彩排 checklist）的**去敏範本**在 [`docs/instructor-template/`](docs/instructor-template/README.md)；
+   複製到本機 `docs/instructor/`（被 `.gitignore` 忽略）再填入實際值：`cp -r docs/instructor-template/. docs/instructor/`。**學員名單、帳密、金鑰、QR 不進版控。**
 2. 課前依彩排 checklist 建立範本 Sheet（貼上 [`lab-assets/apps-script/`](lab-assets/apps-script/README.md) 的四支程式）、取得 `/copy` 連結，並用一個**全新的個人 Gmail** 從頭走完 Stage 2–4。
 3. 實測 [`sheet-template`](lab-assets/sheet-template/README.md) 的代碼是否都能出數字（目前標註為尚未逐一實測）。
 

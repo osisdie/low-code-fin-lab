@@ -232,7 +232,7 @@ const REPLY_PROMPT = [
   '',
   '【規則】',
   '1. 語言跟著客戶：判讀結果的 language 是 "en" 就整封用英文寫（專業、有禮貌的英文商務書信，120～200 words）；是 "zh-Hant" 就用繁體中文（台灣用語）寫（專業、有禮貌的商務書信語氣，150～250 字），不可出現簡體字。不要中英夾雜（【需人工確認：…】標記除外）。',
-  '2. 不要寫任何金額、價格、折扣或交期承諾。只有 hasQuote 是 true 時，才寫一句「報價明細請見信末」（英文寫「Please see the quotation details below.」）；明細由系統放在這封信的最後面，是信件內文、不是附件，不要寫「附件」「附檔」「attached」。hasQuote 是 false 時不要提到信末明細或附上報價。',
+  '2. 不要寫任何金額、價格、折扣或交期承諾。只有 hasQuote 是 true 時，才寫一句「報價明細請見信末」（英文寫「Please see the quotation details below.」），全信只寫一次；明細由系統放在這封信的最後面，是信件內文、不是附件，不要寫「附件」「附檔」「attached」。hasQuote 是 false 時不要提到信末明細或附上報價。',
   '3. 不要答應退款、賠償或任何沒有依據的承諾；遇到這類要求，寫「我們確認後會盡快回覆您」（英文寫「We will look into this and get back to you shortly.」）。',
   '4. needs_human 裡的每一項，在信中相關位置標上【需人工確認：事項內容】，例如【需人工確認：折扣】；冒號後面一定要寫出具體事項，不可留空或只寫刪節號。這個標記是給我看的，寄出前我會刪掉，所以英文信也照樣用這個中文標記；英文信提到折扣、退款、免費時，discount、refund、free 這些字只寫在標記裡（例如「Regarding your question about pricing, 【需人工確認：折扣】」），標記外面出現這些字，系統會把草稿標成需人工。needs_human 是空的、也沒有第 6、7 條的情況，就不要出現這個標記。',
   '5. 不要編造公司政策、人名、電話或網址；不要寫署名，也不要寫 [Your Name] 這類占位字，系統會在信末加上署名欄。',
@@ -250,7 +250,7 @@ function menuProcessSecretary() {
   runMenu_('秘書處理', function () {
     const r = processSecretaryMail();
     SpreadsheetApp.getUi().alert('秘書處理完成',
-      '已建立 ' + r.drafted + ' 封回覆草稿（在 Gmail「草稿」），' + r.quotes + ' 份報價單草稿；每封信的紀錄都在「' + VAULT_ROOT_NAME + '/秘書」與「' + SECRETARY_LOG_SHEET + '」分頁。\n' +
+      '已建立 ' + r.drafted + ' 封回覆草稿（在 Gmail「草稿」），' + r.quotes + ' 份報價單草稿；每封信的紀錄都在「' + vaultRootName_() + '/秘書」與「' + SECRETARY_LOG_SHEET + '」分頁。\n' +
       (r.noReply ? r.noReply + ' 封判斷為推銷、廣告或感謝信，沒有建立草稿（狀態「略過」或「不需回覆」）。\n' : '') +
       (r.failed ? r.failed + ' 封處理失敗，已貼上「' + SECRETARY_FAIL_LABEL + '」標籤，請人工處理。\n' : '') +
       (r.skipped ? r.skipped + ' 封略過：已經有 AI 草稿、已經結案、或只有你自己寄的信（不會重複建立草稿）。\n' : '') +
@@ -415,10 +415,16 @@ function processSecretaryThread_(thread, labels, prices, result, started) {
       // 意圖：之前判讀失敗（未判讀）就用這次的判讀；否則維持原本的
       const oldIntent = String(row.get('意圖') || '');
       if (oldIntent && oldIntent !== FAILED_INTENT) rec.intent = oldIntent;
-      // 客戶：原本是「未署名客戶」才用這次判讀到的；否則維持原本的（不讓同一件事換名字）
+      // 客戶：維持原本的（不讓同一件事換名字）。以下情況改用這次判讀到的：
+      //   - 原本是「未署名客戶」等占位名稱
+      //   - 之前判讀失敗（未判讀）：那時的名字只是從署名或寄件人猜的，這次 AI 判讀的比較可靠
+      //   - 同一位客戶的不同寫法（例如「Harbor Lane Studio」與「Harbor Lane Studio Emily Chen」）：用合併後的長名稱（canonicalCustomer_ 已經把舊紀錄改過去）
       const oldCustomer = sanitizeCustomer_(String(row.get('客戶') || '').replace(/^'/, ''), myIdentityNames_(msg));
-      if (oldCustomer && oldCustomer !== UNSIGNED_CUSTOMER && oldCustomer !== '未具名寄件人') rec.customer = oldCustomer;
+      const placeholder = !oldCustomer || oldCustomer === UNSIGNED_CUSTOMER || oldCustomer === '未具名寄件人';
+      if (!placeholder && !retry && !sameCustomer_(oldCustomer, rec.customer)) rec.customer = oldCustomer;
     }
+    // 紀錄、客戶筆記、秘書筆記檔名、報價單檔名與回覆草稿都用同一個名字
+    triage.customer = rec.customer;
     if (followup) {
       // 追蹤：另外記一筆「追蹤」
       rec.followup = { at: new Date(), subject: redactEmails_(msg.getSubject()), summary: triage.summary || '' };
@@ -762,7 +768,8 @@ function fixEmptyChecks_(text, needsHuman) {
  * 只處理同時有：指示詞（請見、請參考、詳見、請參閱、參見、如下）＋「報價」或「明細」＋位置詞（信末、下方、附件…）的句子，
  * 例如「感謝您隨信附上的訂單明細」沒有指示詞，不會動到。
  * 不會默默刪字：符合的句子換成【需人工確認】提醒（詢價：請人工報價；其他意圖：請確認），句子裡原本的【需人工確認…】標記一律保留。
- * 有明細（hasQuote 為 true）就原樣回傳。
+ * 有明細（hasQuote 為 true）時只去掉重複：AI 偶爾把「Please see the quotation details below.」寫兩次（2026-12-11 E2E：內文一次、署名前又一次），
+ * 第一句留著，之後「只是在叫讀者看明細」的句子（和前面一樣、或就是提示詞指定的那句）拿掉；句子裡的【需人工確認…】標記照樣保留。
  */
 const QUOTE_DIRECTIVE_RE = /請見|請參考|詳見|請參閱|參見|如下|\bplease (see|refer|find|review)\b|\bsee below\b|\brefer to\b|\bas follows\b|\byou(?: will|'ll) find\b|\b(is|are) (included|attached|listed)\b/i;
 // 英文只認 quote／quotation／price／pricing（「the details of our reschedule policy below」沒有提到報價，不算）
@@ -770,7 +777,7 @@ const QUOTE_WORD_RE = /報價|明細|\bquot(e|es|ation)\b|\bpric(e|es|ing)\b/i;
 const QUOTE_PLACE_RE = /信末|文末|信尾|下方|下列|以下|如下|附件|附檔|隨信|\bbelow\b|\battach(ed|ment)\b|\bend of (this|the) (e-?mail|message)\b|\bfollowing\b|\bas follows\b/i;
 
 function stripQuoteMentions_(text, hasQuote, intent) {
-  if (hasQuote) return String(text);
+  if (hasQuote) return dedupeQuotePointers_(String(text));
   const mark = intent === '詢價'
     ? '【需人工確認：本信沒有附報價明細，請人工報價後再寄出】'
     : '【需人工確認：此處提到報價明細，請確認】';
@@ -779,6 +786,39 @@ function stripQuoteMentions_(text, hasQuote, intent) {
     const kept = sen.match(/【需人工確認[^】]*】/g) || [];
     return sen.match(/^\s*/)[0] + mark + kept.join(''); // 句子前面的空白留著（英文句子之間有空白）
   }).join('');
+}
+
+// 提示詞指定的那一句（比對時不看大小寫、空白與標點）：中文「報價明細請見信末」、英文「Please see the quotation details below.」
+const QUOTE_POINTER_SENTENCES = ['報價明細請見信末', 'pleaseseethequotationdetailsbelow'];
+
+/** 「叫讀者看報價明細」的句子：指示詞＋報價／明細＋位置詞（和 stripQuoteMentions_ 同一套規則） */
+function isQuotePointer_(sen) {
+  return QUOTE_DIRECTIVE_RE.test(sen) && QUOTE_WORD_RE.test(sen) && QUOTE_PLACE_RE.test(sen);
+}
+
+/** 比對用：拿掉【需人工確認…】標記、空白與標點，英文小寫 */
+function pointerKey_(sen) {
+  return String(sen).replace(/【需人工確認[^】]*】/g, '').normalize('NFKC').toLowerCase().replace(/[\s.,!?;:'"()\-—–…，。！？；：、「」『』（）]/g, '');
+}
+
+/** 有附明細時：第一次提到「請見信末明細」的句子保留，之後重複的拿掉（同一行只剩空白就整行拿掉） */
+function dedupeQuotePointers_(text) {
+  const seen = [];
+  let dropped = false;
+  const out = splitSentences_(text).map(function (sen) {
+    if (!isQuotePointer_(sen)) return sen;
+    const k = pointerKey_(sen);
+    if (seen.length && (seen.indexOf(k) !== -1 || QUOTE_POINTER_SENTENCES.indexOf(k) !== -1)) {
+      dropped = true;
+      const kept = sen.match(/【需人工確認[^】]*】/g) || [];
+      return kept.length ? sen.match(/^\s*/)[0] + kept.join('') : '';
+    }
+    seen.push(k);
+    return sen;
+  }).join('');
+  if (!dropped) return out;
+  // 拿掉句子後留下的行尾空白與多出來的空行
+  return out.replace(/[ \t]+\n/g, '\n').replace(/[ \t]+$/, '').replace(/\n{3,}/g, '\n\n').replace(/\n+$/, '');
 }
 
 /** 依 。！？!? 、英文句點（後面接空白或結尾，小數點不算）與換行切句（標點留在句尾、換行自成一段）；【…】裡的標點不切，標記才不會被拆開 */
@@ -1142,16 +1182,50 @@ function sanitizeCustomer_(raw, myNames) {
 }
 
 /**
- * 備援：AI 沒給客戶（或給的是你自己）時，從內文最後一行的署名找。
- * 只接受：內文至少兩行、最後一行不超過 30 個字、沒有 @ 或網址、不是句子（不以標點結尾）、不是問候語。
+ * 備援：AI 沒給客戶（或給的是你自己）時，從內文最後的署名找。
+ * 署名行只接受：不超過 30 個字、沒有 @ 或網址、不是句子（不以標點結尾）、不是問候或結尾敬語。
+ *   - 最後一行是署名（內文至少兩行）才算。
+ *   - 倒數第二行也是署名，而且它上面是空行或結尾敬語（Best regards、敬祝…；避免把沒加標點的內文當成署名）：
+ *     兩行合成一個名字，寫成「公司 聯絡人」（和 AI 判讀的格式一樣）：
+ *     英文常見「Emily Chen／Harbor Lane Studio」（人名在上）→「Harbor Lane Studio Emily Chen」；
+ *     最後一行是「陳小姐」這種稱謂結尾（公司在上）→「星河咖啡 陳小姐」。
  */
 function signatureCustomer_(body, myNames) {
-  const lines = String(body || '').replace(/\r\n/g, '\n').split('\n').map(function (l) { return l.trim(); }).filter(function (l) { return l; });
+  const raw = String(body || '').replace(/\r\n/g, '\n').split('\n').map(function (l) { return l.trim(); });
+  while (raw.length && !raw[raw.length - 1]) raw.pop();
+  const lines = raw.filter(function (l) { return l; });
   if (lines.length < 2) return '';
   const last = lines[lines.length - 1];
-  if (last.length > 30 || /@|https?:|www\./i.test(last) || /[。！？!?.,，、：:;；]$/.test(last)) return '';
-  if (/^(您好|你好|謝謝|感謝|敬祝|順頌|祝好|Best|Regards|Thanks|Thank you|Sincerely|Cheers)/i.test(last)) return '';
-  return sanitizeCustomer_(last, myNames);
+  if (!isSignatureLine_(last)) return '';
+  // 倒數第二行要緊貼著最後一行（中間沒有空行），而且它上面是空行或結尾敬語
+  const n = raw.length;
+  const prev = lines.length >= 3 && n >= 3 && raw[n - 2] ? raw[n - 2] : '';
+  const above = n >= 3 ? raw[n - 3] : '';
+  const blockStart = !above || CLOSING_LINE_RE.test(above);
+  if (!prev || !blockStart || !isSignatureLine_(prev)) return sanitizeCustomer_(last, myNames);
+  // 其中一行是你自己的名字（例如轉寄時留下的）：只用另一行
+  const lastOk = sanitizeCustomer_(last, myNames);
+  const prevOk = sanitizeCustomer_(prev, myNames);
+  if (!lastOk || !prevOk) return lastOk || prevOk;
+  const personLast = /(小姐|先生|女士|經理|院長|老師|店長|老闆|總監|主任|博士)$/.test(last);
+  return sanitizeCustomer_(personLast ? prev + ' ' + last : last + ' ' + prev, myNames);
+}
+
+// 問候語與結尾敬語（這種行不是署名；出現在署名上面，代表下面是署名區）
+const CLOSING_LINE_RE = /^(您好|你好|謝謝|感謝|敬祝|順頌|祝好|此致|敬上|期待|Hi\b|Hello|Dear|Best|Kind regards|Warm regards|Regards|Thanks|Thank you|Sincerely|Cheers|Looking forward)/i;
+
+/** 看起來像署名的一行：短、沒有信箱或網址、不以標點結尾、不是問候或結尾敬語 */
+function isSignatureLine_(line) {
+  if (line.length > 30 || /@|https?:|www\./i.test(line) || /[。！？!?.,，、：:;；]$/.test(line)) return false;
+  return !CLOSING_LINE_RE.test(line);
+}
+
+/** 是不是同一位客戶的不同寫法（比對規則和 canonicalCustomer_ 一樣：一樣，或一個是另一個的開頭） */
+function sameCustomer_(a, b) {
+  const na = customerNorm_(a);
+  const nb = customerNorm_(b);
+  if (na.length < 2 || nb.length < 2) return na === nb;
+  return na === nb || na.indexOf(nb) === 0 || nb.indexOf(na) === 0;
 }
 
 /** 這封信的客戶名稱：AI 給的 → 整理；不能用就看署名；都沒有就是「未署名客戶」。絕不包含信箱 */

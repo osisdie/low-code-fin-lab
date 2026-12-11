@@ -434,7 +434,7 @@ function setupVault_(report) {
   report = report || {};
   report.upgraded = report.upgraded || [];
   report.sideBySide = report.sideBySide || [];
-  const root = getVaultRoot_();
+  const root = getVaultRoot_(report); // report.createdRoot：這次新建（true）還是沿用原本的資料夾
   const symbolFolder = vaultSymbolFolder_();
   ['日報', '秘書', '筆記', VAULT_CUSTOMER_FOLDER, symbolFolder].forEach(function (name) { getSubFolder_(root, name); });
   STARTER_FILES.forEach(function (f) {
@@ -506,7 +506,7 @@ function splitGenerated_(content) {
  * createOnly 為 true 時（例如今天的「日報紀錄」沒寫成功、走勢圖資料不完整）：只建新檔、補空白檔，已經有內容的一律不動。
  * 回傳 'created'｜'filled'｜'updated'｜'unchanged'｜'skipped'
  */
-function upsertGeneratedNote_(subFolder, fileName, full, block, createOnly) {
+function upsertGeneratedNote_(subFolder, fileName, full, block, createOnly, fixHead) {
   const cur = readVaultFile_(subFolder, fileName);
   if (!cur) {
     writeVaultFile_(subFolder, fileName, full);
@@ -519,8 +519,10 @@ function upsertGeneratedNote_(subFolder, fileName, full, block, createOnly) {
   if (createOnly) return 'skipped';
   const parts = splitGenerated_(cur.content);
   if (!parts) return 'skipped';
-  if (parts.block === block) return 'unchanged';
-  cur.file.setContent(parts.before + GEN_START + '\n' + block + GEN_END + parts.after);
+  // fixHead（可省略）：順便修正程式產生的 frontmatter／標題（例如舊版的 BTC 名稱）；回傳修正後的 before
+  const before = fixHead ? fixHead(parts.before) : parts.before;
+  if (parts.block === block && before === parts.before) return 'unchanged';
+  cur.file.setContent(before + GEN_START + '\n' + block + GEN_END + parts.after);
   return 'updated';
 }
 
@@ -532,7 +534,7 @@ const SYMBOL_CATEGORY_NOTES = {
   '指數': '指數是一籃子股票的綜合表現，用「點數」表示；漲跌 % 是和前一個交易日收盤相比。休市的日子會沿用前一個收盤。',
   '個股': '個股的數字是一家公司的股價。台股 13:30 收盤，早上的日報是前一交易日的收盤；美股看的是前一晚的收盤。',
   '商品': '商品（例如黃金）用的是期貨價格，和新聞常說的現貨價格會有些微差距。',
-  '加密貨幣': '加密貨幣 24 小時交易、沒有收盤：CoinGecko 的漲跌是「過去 24 小時」；改用 Yahoo 備援時是「與前一個 UTC 日收盤相比」，名稱會註明。',
+  '加密貨幣': '加密貨幣 24 小時交易、沒有收盤：CoinGecko 的漲跌是「過去 24 小時」；改用 Yahoo 備援時是「與前一個 UTC 日收盤相比」，日報的資料來源會註明。',
   '債券': '債券這裡看的是殖利率（單位 %）。漲跌 % 是「殖利率本身的變化比例」，不是「幾個百分點」，閱讀時要留意。',
   '其他': '程式看不出這個代碼屬於哪一類，請自己把上方的 `分類` 改成正確的分類，並在下面補上說明。',
 };
@@ -724,12 +726,26 @@ function ensureSymbolNotes_(items, history, createOnly) {
     if (!it.key || seen[it.key]) return; // 同名（同 key）的項目只建一篇
     seen[it.key] = true;
     const note = symbolNoteContent_(it, history);
-    const r = upsertGeneratedNote_(folder, it.key + '.md', note.full, note.block, createOnly);
+    const r = upsertGeneratedNote_(folder, it.key + '.md', note.full, note.block, createOnly,
+      it.key === 'BTC' ? function (before) { return fixLegacyBtcName_(before, it.name); } : null);
     if (r === 'created' || r === 'filled') count.created++;
     else if (r === 'updated') count.updated++;
     else if (r === 'skipped') count.skipped++;
   });
   return count;
+}
+
+/**
+ * 舊版把 BTC 漲跌的基準寫在名稱裡（「（24h）」「（與前一 UTC 日收盤比）」），筆記標題會停在第一次的來源。
+ * 只換程式當初寫的 名稱 欄位與 # 標題（完全一樣才換）；你改過的標題、其他欄位都不動。
+ */
+function fixLegacyBtcName_(before, name) {
+  let t = before;
+  BTC_LEGACY_NAMES.forEach(function (old) {
+    t = t.split('\n名稱: ' + yamlStr_(old) + '\n').join('\n名稱: ' + yamlStr_(name) + '\n')
+      .split('\n# ' + mdInline_(old) + '\n').join('\n# ' + mdInline_(name) + '\n');
+  });
+  return t;
 }
 
 // ============ 客戶筆記（秘書第一次處理這位客戶的信時建立）============
@@ -773,8 +789,14 @@ function customerNoteBlock_() {
 function ensureCustomerNote_(customer) {
   const name = sanitizeCustomer_(customer) || UNSIGNED_CUSTOMER;
   const key = customerNoteKey_(name);
+  upsertGeneratedNote_(VAULT_CUSTOMER_FOLDER, key + '.md', customerNoteContent_(name), customerNoteBlock_());
+  return key;
+}
+
+/** 程式新建的客戶筆記全文（trashUnusedCustomerNote_ 用它判斷筆記是不是還沒被你改過） */
+function customerNoteContent_(name) {
   const block = customerNoteBlock_();
-  const full = [
+  return [
     '---',
     '類型: 客戶',
     '客戶: ' + yamlStr_(name),
@@ -791,8 +813,6 @@ function ensureCustomerNote_(customer) {
     '> 只記工作需要的資訊。真實客戶的個資請小心保管，不要送進免費 AI 模型。',
     '',
   ].join('\n');
-  upsertGeneratedNote_(VAULT_CUSTOMER_FOLDER, key + '.md', full, block);
-  return key;
 }
 
 // ============ 日報的前一天／後一天連結 ============
@@ -830,8 +850,10 @@ function linkPrevReport_(prevDate, isoDate) {
 
 // ============ 雲端硬碟 ============
 
-/** 資料夾 ID 記在指令碼屬性 VAULT_ROOT_ID；找不到（被刪掉或第一次用）就重新建立 */
-function getVaultRoot_() {
+/** 資料夾 ID 記在指令碼屬性 VAULT_ROOT_ID；找不到（被刪掉或第一次用）就重新建立。info（可省略）的 createdRoot 會告訴你是不是新建的 */
+function getVaultRoot_(info) {
+  info = info || {};
+  info.createdRoot = false;
   const props = PropertiesService.getScriptProperties();
   const id = props.getProperty('VAULT_ROOT_ID');
   if (id) {
@@ -844,7 +866,25 @@ function getVaultRoot_() {
   }
   const root = DriveApp.createFolder(VAULT_ROOT_NAME);
   props.setProperty('VAULT_ROOT_ID', root.getId());
+  info.createdRoot = true;
   return root;
+}
+
+/**
+ * 對話框上顯示的知識庫資料夾名稱：依 VAULT_ROOT_ID 讀實際名稱（你在雲端硬碟改過名也對得上）；
+ * 讀不到（還沒建立、被刪掉、沒有權限）就寫預設的「FinLab-Vault」。只讀名稱，不會建立資料夾。
+ */
+function vaultRootName_() {
+  try {
+    const id = PropertiesService.getScriptProperties().getProperty('VAULT_ROOT_ID');
+    if (id) {
+      const f = DriveApp.getFolderById(id);
+      if (!f.isTrashed()) return f.getName() || VAULT_ROOT_NAME;
+    }
+  } catch (err) {
+    // 讀不到就用預設名稱
+  }
+  return VAULT_ROOT_NAME;
 }
 
 /** 在 parent 底下找同名子資料夾，沒有才建立（重跑不會多建一個同名資料夾） */

@@ -159,7 +159,7 @@ flowchart TD
 | 函式 | 做什麼 | 輸入 → 輸出 | 安全機制 |
 |---|---|---|---|
 | `onOpen`（`Code.gs:119`） | 打開試算表時自動加上選單 | 無 → 選單 | 學員只透過選單操作，不必進編輯器 |
-| `setupWizard`／`setupWizardSteps_`（`Code.gs:144`、`151`） | 收 OpenRouter key、決定 AI 開或關、測試 key、建立知識庫 | 對話框輸入的 key → 指令碼屬性 `OPENROUTER_API_KEY`、`AI_ENABLED`，雲端硬碟 `FinLab-Vault` | 先 `requireAllScopes` 一次補齊授權（`Code.gs:146`）；貼錯格式的內容**不會顯示也不會存**（`Code.gs:164-169`）；key 只存在指令碼屬性（`Code.gs:172`）；key 留空就設 `AI_ENABLED=false`（`Code.gs:177-178`），AI 關閉時不測試、不呼叫（`Code.gs:181-182`） |
+| `setupWizard`／`setupWizardSteps_`（`Code.gs:144`、`151`） | 收 OpenRouter key、決定 AI 開或關、先測試新 key 再存（貼錯不蓋掉舊 key）、建立知識庫 | 對話框輸入的 key → 指令碼屬性 `OPENROUTER_API_KEY`、`AI_ENABLED`，雲端硬碟 `FinLab-Vault` | 先 `requireAllScopes` 一次補齊授權（`Code.gs:146`）；貼錯格式的內容**不會顯示也不會存**（`Code.gs:164-169`）；key 只存在指令碼屬性（`Code.gs:172`）；key 留空就設 `AI_ENABLED=false`（`Code.gs:177-178`），AI 關閉時不測試、不呼叫（`Code.gs:181-182`） |
 | `sendDailyReport`（`Code.gs:315`） | 觸發器每天執行的就是它 | 觸發器傳入的事件 `e` → 交給 `runDailyPipeline_` 寄信 | 有 `e` 記成「每日排程」，在編輯器直接按執行（沒有 `e`）記成「手動寄送」（`Code.gs:316`） |
 | `runDailyPipeline_`（`Code.gs:325`） | 今日總覽主流程，② ↻ 與排程共用 | `{ sendMail, runBy }` → 寄信（`sendMail` 為 true 才寄）、日報紀錄一列、日報 `.md` 一份 | 只用 `MailApp` 寄到 `REPORT_TO`（沒設就是自己，`Code.gs:329`、`985-987`）；記錄或存檔失敗不影響寄信，原因交給選單對話框照實顯示，也記進「錯誤紀錄」分頁（每日排程沒有對話框，要看這裡）（`Code.gs:332-347`） |
 | `menuRefreshNow`（`Code.gs:223`） | 選單 ↻：只更新數字與知識庫 | 無 → 日報紀錄、日報 `.md`、對話框 | `sendMail: false`，**0 封信**；對話框第一行看結果決定：都成功「已更新 ✅」、一項失敗「⚠️ 部分完成」、兩項都失敗「⚠️ 沒有更新成功」（`savedHeadline_`，`Code.gs:235`）；AI 開著時一樣會產生摘要（1～2 次免費額度），AI 關閉就 0 次 |
@@ -167,7 +167,7 @@ flowchart TD
 | `appendDailyLog_`／`dailyLogRow_`（`Code.gs:399`、`426`） | 「日報紀錄」一天一列 | ctx → 一列（日期、更新時間、更新方式、各項數字） | 同一天重跑覆寫同一列；舊表缺的欄位自動加在最右邊；「更新時間」存成文字，不會被改格式（`Code.gs:420-422`） |
 | `readSheetItems_`（`Code.gs:449`） | 讀「數據」分頁 A～E 欄 | 分頁 → 項目清單（名稱、代碼、現價、前一收盤、漲跌%） | 儲存格不是數字（`#N/A`、空白）就當「查無資料」（`numOrNull_`，`Code.gs:995-997`）；漲跌只在有現價和前一收盤時才自己算（`Code.gs:462`）；缺現價或缺漲跌才交給 `sheetFallback_`，股票 D、E 欄有值就不會多抓 Yahoo（`Code.gs:465`） |
 | `yahooSymbolFor_`／`sheetFallback_`（`Code.gs:470`、`481`） | 「數據」分頁缺數字時向 Yahoo 補 | 一個項目 → 補好數字的項目，或原樣（查無資料） | **Yahoo 備援**：匯率 `CURRENCY:USDTWD` 自動換成 `USDTWD=X`、加權指數用 `YAHOO_FALLBACK`（`Code.gs:470-474`、`81-84`）；**有現價只缺漲跌**（新範本的匯率）就保留 Google 現價、只補前一收盤與漲跌，來源寫「Google Finance；漲跌由 Yahoo … 補」，Yahoo 前一日收盤缺資料就寫「漲跌查無資料」（`Code.gs:487-492`）；C 欄 `#N/A` 才整列改用 Yahoo，來源寫「改用備援」（`Code.gs:493-494`）；Yahoo 也失敗就維持查無資料、不丟錯（`Code.gs:495-500`） |
-| `fetchBitcoin_`／`fetchCoinGeckoBtc_`（`Code.gs:513`、`533`） | 抓 BTC：CoinGecko，失敗重試，再不行改 Yahoo `BTC-USD` | 無 → 一個 BTC 項目 | 錯誤碼只寫執行紀錄，不放進給 AI 的資料（`Code.gs:503-507` 註解），避免摘要把「429」當成數字；名稱跟著來源：CoinGecko 是「（24h）」，Yahoo 備援是「（與前一 UTC 日收盤比）」，因為 Yahoo 的日 K 在 UTC 00:00 切日（`Code.gs:508-509`、`523-525`） |
+| `fetchBitcoin_`／`fetchCoinGeckoBtc_`（`Code.gs:767`、`787`） | 抓 BTC：CoinGecko，失敗重試，再不行改 Yahoo `BTC-USD` | 無 → 一個 BTC 項目 | 錯誤碼只寫執行紀錄，不放進給 AI 的資料（`Code.gs:754-758` 註解），避免摘要把「429」當成數字；名稱固定是 `BTC_NAME`「Bitcoin BTC/USD」，換來源也不變（標的筆記標題、日報連結、走勢圖才不會混用）；漲跌的基準寫在「資料來源」欄：CoinGecko 是「漲跌為過去 24 小時」，Yahoo 備援是「漲跌為與前一 UTC 日收盤相比」，因為 Yahoo 的日 K 在 UTC 00:00 切日（`Code.gs:759-763`）；舊版寫在名稱裡的基準（`BTC_LEGACY_NAMES`），下次 ② 或 ↻ 時由 `Vault.gs` 改回固定名稱，你改過的標題不動 |
 | `fetchYahooItems_`／`fetchYahooQuote_`（`Code.gs:556`、`581`） | 黃金期貨、美債殖利率，以及匯率、BTC 的 Yahoo 備援；Yahoo 日 K | 代碼 → `{ price, prevClose, changePct }` | **只跟緊接在前的那一根日 K 比**：前一天收盤是 null（2026-11-26 實測 BTC-USD）或隔太久（超過 `YAHOO_MAX_GAP_DAYS` 4 天）就回傳漲跌 null，不拿更早一天來比（`Code.gs:595-606`）；股票週一的前一根就是週五；完全沒有數字才丟「資料不足」，由呼叫端寫「查無資料」（`Code.gs:592`） |
 | `isAiEnabled_`（`Code.gs:614`） | AI 開關 | 指令碼屬性 → true／false | `AI_ENABLED` 是 false／off／0／no 就關；沒設時「有 key 才開」（`Code.gs:615-617`） |
 | `buildAiSummary_`（`Code.gs:625`） | 產生摘要文字 | 日期、數據 → 摘要字串 | **AI 關閉 = 0 次呼叫**：第一行就 `return AI_OFF_SUMMARY`（`Code.gs:626`）；AI 失敗退回原始數據、信照寄（`Code.gs:635-638`）；**數字核對**：摘要裡出現原始數據沒有的數字就加 ⚠️（`Code.gs:629-633`） |
@@ -450,7 +450,7 @@ D、E 欄空白是正常的，不用修：Google 不提供匯率的前一收盤�
 C 欄是 `#N/A` 的話，多半是還沒改公式的舊副本：程式一樣會整列改抓 Yahoo，信裡照樣有數字和漲跌；想讓 C 欄出現數字，把 C2 改成 `=IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2))` 再往下拉。如果代碼寫成 `USD/TWD`（有斜線）或多了空白，那就是真的寫錯了。
 
 **Q31. 秘書處理後，有一封信跑到「AI秘書/需人工」，錯誤紀錄寫 429 或「連不上 OpenRouter」？**
-免費模型很忙：主要模型 `openrouter/free` 等太久逾時，備用模型又剛好遇到每分鐘額度（429），兩個都失敗，程式就把那封信改貼「需人工」，不會亂寫草稿（`Secretary.gs:220-224`）。彩排就遇過一次。處理方式：
+免費模型很忙：主要模型等太久逾時或回 429，第二個與最後備用又剛好遇到每分鐘額度（429），全部都失敗，程式就把那封信改貼「需人工」，不會亂寫草稿（`Secretary.gs:220-224`）。彩排就遇過一次。處理方式：
 - 等一兩分鐘，把那封信的「AI秘書/需人工」標籤換回「AI秘書」，再按一次 ⑤。
 - 錯誤寫「今天的免費額度用完了」：明天早上 8 點後再試。
 
@@ -525,7 +525,7 @@ AI 判成「其他」時，`normalizeTriage_` 先看 `NO_REPLY_RULES`：只看�
 `processSecretaryMail` 一開始記下時間：約 270 秒後（`SECRETARY_RUN_LIMIT_MS`）就不再開始處理新的一串信，剩下的信「AI秘書」標籤不動、下次再處理，選單 ⑤ 的對話框會寫「留到下次處理」。回頭檢查舊紀錄最多 min(120 秒, 剩下時間 − 90 秒)，每一筆各自 try/catch，游標在 finally 存起來、前進「看過的筆數 − 這次結案的筆數」，不會跳過還沒看過的紀錄。每串信的順序是「建草稿 → 寫紀錄 → 換標籤」：建好草稿後中斷，下次看到草稿在、紀錄不在，會補寫一筆（原因寫「中斷」），不建第二封草稿（`recoverSecretaryRecord_`）。報價單草稿同一天同一位客戶已經有一份時，只有同一封信而且還是「待確認」才覆寫，已確認的另存 `-2`（`quoteNoteName_`）。
 
 **Q50.（feat/richer-vault）客戶名稱怎麼決定？會不會把學員的信箱寫進檔名？**
-不會。真實 Gmail 實測時，模型把練習信（自己寄給自己）的寄件人「admin <信箱>」當成客戶，信箱就跑進了檔名；現在改成：提示詞（prompts/04，與 `TRIAGE_PROMPT` 同步）要求從內文署名找「公司 聯絡人」、不用寄件人欄位；送給 AI 的 `{from}` 只填顯示名稱。程式再把關（`resolveCustomer_`）：`sanitizeCustomer_` 拿掉 <…>、含 @ 的字、網址、引號、反斜線，最多 40 字；結果是空的、或等於自己的信箱／別名／信箱前綴／自己寄出的信的顯示名稱（`myIdentityNames_`），就改用最後一行署名（`signatureCustomer_`），再沒有就是「未署名客戶」。`customerNoteKey_` 也先經過 `sanitizeCustomer_`，檔名絕不含信箱。合併（`canonicalCustomer_`）：比對時不看空白、全形半形、標點、結尾稱謂；一樣或一個是另一個的開頭就算同一位，用比較長的名稱；新的比較長時 `upgradeCustomer_` 會把舊紀錄的試算表客戶欄、紀錄筆記與報價單的 frontmatter 客戶、紀錄筆記裡的客戶連結、舊客戶筆記的 客戶 一起改（檔名不改）。取捨：開頭剛好一樣的不同客戶也會被合併。
+不會。真實 Gmail 實測時，模型把練習信（自己寄給自己）的寄件人「admin <信箱>」當成客戶，信箱就跑進了檔名；現在改成：提示詞（prompts/04，與 `TRIAGE_PROMPT` 同步）要求從內文署名找「公司 聯絡人」、不用寄件人欄位；送給 AI 的 `{from}` 只填顯示名稱。程式再把關（`resolveCustomer_`）：`sanitizeCustomer_` 拿掉 <…>、含 @ 的字、網址、引號、反斜線，最多 40 字；結果是空的、或等於自己的信箱／別名／信箱前綴／自己寄出的信的顯示名稱（`myIdentityNames_`），就改用最後一行署名（`signatureCustomer_`；倒數兩行緊貼著、上面緊貼或隔一個空行是結尾敬語時才合成「公司 聯絡人」，只有空行不算），再沒有就是「未署名客戶」。重試「未判讀」的信時改用這次判讀的客戶，但只拿到占位名稱（未署名客戶、未具名寄件人）就保留原本的名字（`recordCustomer_`）。`customerNoteKey_` 也先經過 `sanitizeCustomer_`，檔名絕不含信箱。合併（`canonicalCustomer_`）：比對時不看空白、全形半形、標點、結尾稱謂；一樣或一個是另一個的開頭就算同一位，用比較長的名稱；新的比較長時 `upgradeCustomer_` 會把舊紀錄的試算表客戶欄、紀錄筆記與報價單的 frontmatter 客戶、紀錄筆記裡的客戶連結、舊客戶筆記的 客戶 一起改（檔名不改）。取捨：開頭剛好一樣的不同客戶也會被合併。
 
 **Q51.（feat/richer-vault）已經回覆的信再貼一次「AI秘書」，會不會替我自己的回覆寫草稿？**
 不會。真實 Gmail 實測時，⑦ 已回覆後重新貼標籤，舊版拿「最後一封非草稿」（也就是學員自己寄出的回覆）去判讀，替自己的回覆寫了草稿、把紀錄改回待確認草稿。現在 `processSecretaryThread_` 只看「來信」（`inboundMessages_`：不是自己（帳號、別名）寄的信；或第一封、而且是寄給自己的課堂練習信）。這串信已經有紀錄時：最新來信沒有比「最後來信」欄（舊列用處理時間）與自己最後一次寄出更新 → 移到已處理、0 次 AI、紀錄不動（log「已結案，略過」或「沒有新的來信，略過」）；有新的來信 → 追蹤：回覆客戶最新那封，同一列、同一篇筆記，主旨與第一次處理時間照舊，筆記加「## 追蹤紀錄」一行，狀態回到待確認草稿、草稿ID 換新、「最後來信」更新。選「更新同一筆」而不是另開一筆，是因為客戶筆記、秘書總覽一看就是同一件事的來回。狀態更新算回覆的起點是 max(處理時間, 最後來信)，追蹤之後先前的舊回覆不算。想從頭重寫：刪舊草稿與「秘書紀錄」那一列再貼標籤。

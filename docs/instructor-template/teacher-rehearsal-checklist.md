@@ -103,7 +103,7 @@
 ## E. 額度確認（以官網為準，查證日期 2026-11-24）
 - [ ] OpenRouter 免費模型額度：每分鐘 20、每天 50 次（帳號累計購買點數少於 10 美元時），台灣 08:00 重置（[Limits](https://openrouter.ai/docs/api/reference/limits)）。額度是每個學員自己的帳號，全班同時按不會互相影響
 - [ ] 額度跨日：下午上課（例如 13:30–17:30，台灣）＝ 05:30–09:30 UTC，跟隔天 07:00（＝ 23:00 UTC）是同一個 UTC 日。數一下彩排全程用了幾次 AI（一般約 12～15 次），確認隔天 07:00 那封還有摘要
-- [ ] 確認 `Code.gs` 開頭的 `AI_MODEL_PRIMARY`（`openrouter/free`）和 `AI_MODEL_FALLBACK`（`google/gemma-4-31b-it:free`）還能用（[免費模型名單](https://openrouter.ai/models?max_price=0)）；不行就在指令碼屬性設 `OPENROUTER_MODEL`／`OPENROUTER_FALLBACK_MODEL`，或更新 `Code.gs`
+- [ ] 確認 `Code.gs` 開頭的 `AI_MODEL_PRIMARY`（`nvidia/nemotron-3.5-super-vl:free`）、`AI_MODEL_SECONDARY`（`meta/muse-ember-1.1:free`）、`AI_MODEL_FALLBACK`（`openrouter/free`）還能用（[免費模型名單](https://openrouter.ai/models?max_price=0)）；主要模型要在 OpenRouter [隱私設定](https://openrouter.ai/settings/privacy) 開「Free model training」才能用（沒開回 404，程式自動跳到下一個）。主要與第二個要選不同上游（曾發生兩個 Gemma 同一上游、一起 429）。不行就在指令碼屬性設 `OPENROUTER_MODEL`／`OPENROUTER_SECONDARY_MODEL`／`OPENROUTER_FALLBACK_MODEL`，或更新 `Code.gs`
 - [ ] Apps Script 單次執行上限 6 分鐘：對照 B 段記下的 ②、↻、樣張、⑤ 秒數（⑤ 會在上限前自己停，剩下的留到下次）
 - [ ] Gmail／Apps Script 每日配額（寄信數、執行時間）——個人用遠遠夠，但記錄下來回答學員
 - [ ] ChatGPT Tasks 免費任務數仍是 3 個

@@ -159,7 +159,7 @@ flowchart TD
 | 函式 | 做什麼 | 輸入 → 輸出 | 安全機制 |
 |---|---|---|---|
 | `onOpen`（`Code.gs:119`） | 打開試算表時自動加上選單 | 無 → 選單 | 學員只透過選單操作，不必進編輯器 |
-| `setupWizard`／`setupWizardSteps_`（`Code.gs:144`、`151`） | 收 OpenRouter key、決定 AI 開或關、測試 key、建立知識庫 | 對話框輸入的 key → 指令碼屬性 `OPENROUTER_API_KEY`、`AI_ENABLED`，雲端硬碟 `FinLab-Vault` | 先 `requireAllScopes` 一次補齊授權（`Code.gs:146`）；貼錯格式的內容**不會顯示也不會存**（`Code.gs:164-169`）；key 只存在指令碼屬性（`Code.gs:172`）；key 留空就設 `AI_ENABLED=false`（`Code.gs:177-178`），AI 關閉時不測試、不呼叫（`Code.gs:181-182`） |
+| `setupWizard`／`setupWizardSteps_`（`Code.gs:144`、`151`） | 收 OpenRouter key、決定 AI 開或關、先測試新 key 再存（貼錯不蓋掉舊 key）、建立知識庫 | 對話框輸入的 key → 指令碼屬性 `OPENROUTER_API_KEY`、`AI_ENABLED`，雲端硬碟 `FinLab-Vault` | 先 `requireAllScopes` 一次補齊授權（`Code.gs:146`）；貼錯格式的內容**不會顯示也不會存**（`Code.gs:164-169`）；key 只存在指令碼屬性（`Code.gs:172`）；key 留空就設 `AI_ENABLED=false`（`Code.gs:177-178`），AI 關閉時不測試、不呼叫（`Code.gs:181-182`） |
 | `sendDailyReport`（`Code.gs:315`） | 觸發器每天執行的就是它 | 觸發器傳入的事件 `e` → 交給 `runDailyPipeline_` 寄信 | 有 `e` 記成「每日排程」，在編輯器直接按執行（沒有 `e`）記成「手動寄送」（`Code.gs:316`） |
 | `runDailyPipeline_`（`Code.gs:325`） | 今日總覽主流程，② ↻ 與排程共用 | `{ sendMail, runBy }` → 寄信（`sendMail` 為 true 才寄）、日報紀錄一列、日報 `.md` 一份 | 只用 `MailApp` 寄到 `REPORT_TO`（沒設就是自己，`Code.gs:329`、`985-987`）；記錄或存檔失敗不影響寄信，原因交給選單對話框照實顯示，也記進「錯誤紀錄」分頁（每日排程沒有對話框，要看這裡）（`Code.gs:332-347`） |
 | `menuRefreshNow`（`Code.gs:223`） | 選單 ↻：只更新數字與知識庫 | 無 → 日報紀錄、日報 `.md`、對話框 | `sendMail: false`，**0 封信**；對話框第一行看結果決定：都成功「已更新 ✅」、一項失敗「⚠️ 部分完成」、兩項都失敗「⚠️ 沒有更新成功」（`savedHeadline_`，`Code.gs:235`）；AI 開著時一樣會產生摘要（1～2 次免費額度），AI 關閉就 0 次 |
@@ -450,7 +450,7 @@ D、E 欄空白是正常的，不用修：Google 不提供匯率的前一收盤�
 C 欄是 `#N/A` 的話，多半是還沒改公式的舊副本：程式一樣會整列改抓 Yahoo，信裡照樣有數字和漲跌；想讓 C 欄出現數字，把 C2 改成 `=IFERROR(GOOGLEFINANCE(B2,"price"),GOOGLEFINANCE(B2))` 再往下拉。如果代碼寫成 `USD/TWD`（有斜線）或多了空白，那就是真的寫錯了。
 
 **Q31. 秘書處理後，有一封信跑到「AI秘書/需人工」，錯誤紀錄寫 429 或「連不上 OpenRouter」？**
-免費模型很忙：主要模型 `openrouter/free` 等太久逾時，備用模型又剛好遇到每分鐘額度（429），兩個都失敗，程式就把那封信改貼「需人工」，不會亂寫草稿（`Secretary.gs:220-224`）。彩排就遇過一次。處理方式：
+免費模型很忙：主要模型等太久逾時或回 429，第二個與最後備用又剛好遇到每分鐘額度（429），全部都失敗，程式就把那封信改貼「需人工」，不會亂寫草稿（`Secretary.gs:220-224`）。彩排就遇過一次。處理方式：
 - 等一兩分鐘，把那封信的「AI秘書/需人工」標籤換回「AI秘書」，再按一次 ⑤。
 - 錯誤寫「今天的免費額度用完了」：明天早上 8 點後再試。
 

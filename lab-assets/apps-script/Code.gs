@@ -48,8 +48,10 @@ const SHEET_NAME = '數據';          // 放 GOOGLEFINANCE 公式的分頁名稱
 //   - nvidia/nemotron-3.5-super-vl:free：約 3 秒，送 reasoning: { effort: 'none' } 可以關掉思考。
 //     NVIDIA 的免費端點要求 OpenRouter 帳號的隱私設定（https://openrouter.ai/settings/privacy）開啟「Free model training」；
 //     沒開會回 404「Free model training violation」，程式不重試同一個模型，直接改用下一個（學員不會看到錯誤，只是比較慢）。
+//     開了之後提供者可能用送出的內容訓練模型：只送虛構的練習資料；處理真實客戶信前要關掉（或改用不會拿資料訓練的付費方案）。
 //   - meta/muse-ember-1.1:free：思考關不掉，一次約 15～20 秒。送 reasoning: { effort: 'none' } 會回 400「Reasoning is mandatory」，
-//     程式自動改用不帶 max_tokens／reasoning 的請求再試一次（見 callAi_），所以思考（實測一封英文回覆約 3,300 token）不會被 AI_MAX_TOKENS 截斷。
+//     所以列在 AI_REASONING_MANDATORY：一開始就用不帶 max_tokens／reasoning 的請求（見 callAi_），不浪費一次 400，
+//     思考（實測一封英文回覆約 3,300 token）也不會被 AI_MAX_TOKENS 截斷。
 //   - openrouter/free：最後備用，OpenRouter 自動挑一個當下可用的免費模型（可能比較慢）。
 // 想換模型：直接改這三行，或在指令碼屬性設 OPENROUTER_MODEL／OPENROUTER_SECONDARY_MODEL／OPENROUTER_FALLBACK_MODEL 覆寫（不用改程式）
 const AI_MODEL_PRIMARY = 'nvidia/nemotron-3.5-super-vl:free'; // 主要：快、可以關掉思考（需開啟隱私設定的 Free model training）
@@ -83,6 +85,9 @@ const AI_MAX_TOKENS = { summary: 6000, triage: 4000, reply: 4000, check: 2000 };
 // 「一定要思考」的模型會回 400（實測 baidu/ernie-5.5-flash-preview:free：Reasoning is mandatory…cannot be disabled），
 // 這時會自動改用不帶 max_tokens／reasoning 的請求再試一次（見 callAi_）。
 const AI_REASONING = { effort: 'none' };
+// 「一定要思考」的模型（送 reasoning 一定回 400）：一開始就送不帶 max_tokens／reasoning 的請求，省掉一次必定失敗的呼叫。
+// 不在名單上的模型回 400、改用單純請求成功後，同一次執行也會記住（aiPlainModels_），之後不再白送一次。
+const AI_REASONING_MANDATORY = ['meta/muse-ember-1.1:free'];
 // 請 OpenRouter 優先挑「回應快」的提供者（provider.sort：price／throughput／latency，查證日期 2026-11-26）；不支援的模型會忽略
 const AI_PROVIDER_SORT = 'latency';
 const AI_SUMMARY_DEADLINE_MS = 200000; // 日報摘要：主要模型花超過 200 秒才失敗，就不再試備用模型，直接寄原始數據
@@ -231,17 +236,19 @@ function setupWizardSteps_() {
     }
     let save = true;
     if (!test.ok) {
-      // 失敗原因是 AI 服務暫時忙碌（429、上游忙碌、免費模型不可用…），key 本身應該沒問題
+      // 失敗原因不是 key 被拒絕（429、今天額度用完、上游忙碌、免費模型不可用、逾時…），key 本身應該沒問題
       if (hasKey) {
         // 原本有 key：讓學員決定要不要換（只有這種情況要問）
-        save = ui.alert('AI 服務暫時忙碌，沒辦法確認新的 key',
-          '新的 key 沒有測試成功，但原因看起來是 AI 服務暫時忙碌，不是 key 貼錯：\n' + test.message + '\n\n' +
-          '「是」：改用新的 key（忙碌過後就能用）。\n「否」：不存新的 key，繼續用原本的 key。',
+        save = ui.alert('沒辦法確認新的 key',
+          '新的 key 沒有測試成功，但原因看起來不是 key 貼錯：\n' + test.message + '\n\n' +
+          '「是」：改用新的 key（上面的原因排除後就能用）。\n「否」：不存新的 key，繼續用原本的 key。',
           ui.ButtonSet.YES_NO) === ui.Button.YES;
       }
-      // 原本沒有 key：直接存（沒有東西會被蓋掉），在最後的對話框說明
+      // 原本沒有 key：直接存（沒有東西會被蓋掉），在最後的對話框說明，並附上這次失敗的原因
+      //（原因可能是每分鐘上限、今天的額度用完、模型下架…，該等多久由原因決定，這裡不另外承諾）
       keyNote = save
-        ? 'key 已存好，但 AI 服務暫時忙碌，這次沒能測試成功（等一下再按 ② 試試；忙碌時每日總覽會改寄原始數據）。\n'
+        ? 'key 已存好，但這次沒能測試成功，原因看起來不是 key 貼錯：\n' + test.message + '\n' +
+          '請照上面的原因處理後，再按 ② 試試；AI 服務不能用時，每日總覽會改寄原始數據。\n'
         : '新的 key 沒有存，繼續用原本的 key。\n';
     }
     if (save) {
@@ -287,7 +294,7 @@ function setupWizardSteps_() {
   const costNote = { openai: '付費，用量記在這把 key 的 OpenAI 帳號；請在 OpenAI 後台設定用量上限', gemini: 'Google AI Studio 免費額度，以官網為準', openrouter: '免費模型' };
   const aiLine = isAiEnabled_()
     ? 'AI 服務：' + info.name + '（' + costNote[info.id] + '）。' + (keyNote || 'key 測試成功，AI 摘要已開啟。\n')
-    : '目前 AI 摘要已關閉。每日總覽會寄出原始數據，並註明「' + AI_OFF_SUMMARY + '」。\n若要開啟，再點一次「① 一鍵設定」貼上 AI 服務的 key（OpenRouter、Gemini 或 OpenAI），或把指令碼屬性 AI_ENABLED 設為 true。\n';
+    : keyNote + '目前 AI 摘要已關閉。每日總覽會寄出原始數據，並註明「' + AI_OFF_SUMMARY + '」。\n若要開啟，再點一次「① 一鍵設定」貼上 AI 服務的 key（OpenRouter、Gemini 或 OpenAI），或把指令碼屬性 AI_ENABLED 設為 true。\n';
   ui.alert('設定完成 ✅',
     aiLine +
     (upgrade.createdRoot ? '已在你的雲端硬碟建立資料夾「' : '沿用你雲端硬碟裡的資料夾「') + root.getName() + '」（Obsidian 知識庫，Stage 3 會用到；追蹤項目筆記在「' + vaultSymbolFolder_() + '」）。\n\n' +
@@ -301,6 +308,7 @@ function setupWizardSteps_() {
 /**
  * 用新 key 打一次測試（還沒存進指令碼屬性）。回傳 { ok, maybeFine, message }：
  *   ok：測試成功；maybeFine：失敗，但不是 key 被拒絕（429、上游忙碌、模型暫時不能用、時間不夠…），key 本身應該沒問題。
+ *   key 被拒絕＝401 無效、Gemini 400 API_KEY_INVALID，或 key 現在不能用（OpenRouter 402 點數不足、Gemini／OpenRouter 403）。
  */
 function testNewAiKey_(key) {
   aiKeyUnderTest_ = key;
@@ -308,7 +316,8 @@ function testNewAiKey_(key) {
     callAi_('請只回答：OK', { maxTokens: AI_MAX_TOKENS.check });
     return { ok: true, maybeFine: true, message: '' };
   } catch (err) {
-    return { ok: false, maybeFine: !err.keyRejected, message: err.message };
+    // key 無效（401）或現在不能用（402 點數不足、403 被停用）都算被拒絕：不存
+    return { ok: false, maybeFine: !err.keyRejected && !err.keyUnusable, message: err.message };
   } finally {
     aiKeyUnderTest_ = '';
   }
@@ -1037,7 +1046,8 @@ function checkSummaryNumbers_(summary, data) {
 /**
  * 呼叫 AI，回傳文字。依序試主要、第二、最後備用模型（aiModels_），失敗才換下一個；都失敗時丟出中文說明（呼叫端決定怎麼退場）。
  * opts.json = true 時要求回傳 JSON（秘書判讀信件用）；opts.maxTokens 是回覆長度上限（max_tokens）。
- * 同一個模型回覆空白（finish_reason: length，推理模型把額度用在思考）或回 400 時，先用不帶 max_tokens／reasoning 的請求再試一次，才換備用模型。
+ * 同一個模型回覆空白（finish_reason: length，推理模型把額度用在思考）或回 400 時，先用不帶 max_tokens／reasoning 的請求再試一次，才換備用模型；
+ *   AI_REASONING_MANDATORY 裡的模型（與這次執行中已經回過 400 的模型）一開始就送單純請求。
  * opts.deadline（時間戳，毫秒）：過了這個時間就不再試下一個模型，直接丟出錯誤（err.outOfTime = true），
  *   讓呼叫端乾淨退場（日報寄原始數據；秘書把信留到下次）。Apps Script 每次最多 6 分鐘，一次 AI 呼叫偶爾會卡好幾分鐘。
  * 安全：key 只放在 Authorization 標頭，錯誤訊息與紀錄都不會包含 key。
@@ -1053,25 +1063,35 @@ function callAi_(prompt, opts) {
   const reasons = [];
   let outOfTime = false;
   let keyRejected = false;
+  let keyUnusable = false;
+  let lastReason = '';
   for (let i = 0; i < models.length; i++) {
     if (opts.deadline && Date.now() > opts.deadline) {
       reasons.push('時間不夠，' + (i === 0 ? '這次不呼叫 AI' : '沒有改用備用模型'));
       outOfTime = true;
       break;
     }
+    // 已知一定要思考的模型：直接送單純的請求（不帶 max_tokens／reasoning），不會先白白收到一次 400
+    const plainFirst = AI_REASONING_MANDATORY.indexOf(models[i]) !== -1 || aiPlainModels_[models[i]] === true;
     try {
       try {
-        return callAiOnce_(key, models[i], prompt, opts);
+        return callAiOnce_(key, models[i], prompt, plainFirst ? Object.assign({}, opts, { plain: true }) : opts);
       } catch (first) {
         // 推理模型把額度用在思考、回覆空白（length），或模型不接受 max_tokens／reasoning 欄位（400）：
-        // 同一個模型改用「不帶這些欄位」的請求再試一次；時間不夠就不試
-        if (!(first.emptyLength || first.badRequest) || (opts.deadline && Date.now() > opts.deadline)) throw first;
+        // 同一個模型改用「不帶這些欄位」的請求再試一次；已經是單純請求、或時間不夠就不試
+        if (plainFirst || !(first.emptyLength || first.badRequest) || (opts.deadline && Date.now() > opts.deadline)) throw first;
         console.warn('AI 模型「' + models[i] + '」' + (first.emptyLength ? '回覆空白（思考用光額度）' : '不接受部分欄位') + '，不帶 max_tokens／reasoning 再試一次');
-        return callAiOnce_(key, models[i], prompt, Object.assign({}, opts, { plain: true }));
+        const text = callAiOnce_(key, models[i], prompt, Object.assign({}, opts, { plain: true }));
+        if (first.badRequest) aiPlainModels_[models[i]] = true; // 這次執行之後都直接送單純請求
+        return text;
       }
     } catch (err) {
-      reasons.push(['主要模型', '第二個模型', '備用模型'][Math.min(i, 2)] + '「' + models[i] + '」：' + err.message);
+      // 和前一個模型的原因一模一樣（例如三個都 429）就寫「同上」，對話框才不會又長又重複
+      const same = i > 0 && lastReason === err.message;
+      lastReason = err.message;
+      reasons.push(['主要模型', '第二個模型', '備用模型'][Math.min(i, 2)] + '「' + models[i] + '」：' + (same ? '同上' : err.message));
       if (err.badKey) keyRejected = true;
+      if (err.keyUnusable) keyUnusable = true;
       if (err.stopRetry) break; // 例如 key 無效：換模型也沒用
       if (i < models.length - 1) console.warn('AI 模型「' + models[i] + '」失敗，改用下一個模型「' + models[i + 1] + '」：' + err.message);
     }
@@ -1079,8 +1099,12 @@ function callAi_(prompt, opts) {
   const err = new Error('AI 暫時無法使用。' + reasons.join('；'));
   err.outOfTime = outOfTime;
   err.keyRejected = keyRejected; // key 被拒絕（無效）；其他失敗（429、忙碌、404…）key 本身可能沒問題
+  err.keyUnusable = keyUnusable; // key 有效但現在不能用（402 點數不足、403 被停用或外流）：一鍵設定不存這把新 key
   throw err;
 }
+
+// 這次執行中「回 400、改用單純請求才成功」的模型（Apps Script 每次執行都從空的開始）
+let aiPlainModels_ = {};
 
 /**
  * 要依序嘗試的模型；指令碼屬性可覆寫；重複的只試一次。
@@ -1209,6 +1233,7 @@ function openRouterHttpError_(code, body, model) {
   const tail = detail ? '（原始訊息：' + detail + '）' : '';
   let msg;
   let stopRetry = false;
+  let keyUnusable = false;
   // Gemini 的 key 錯誤回 400（API_KEY_INVALID），不是 401
   const badKey = code === 401 || (info.id === 'gemini' && code === 400 && /API_KEY_INVALID|API key not valid/i.test(String(body || '')));
   if (badKey) {
@@ -1232,19 +1257,31 @@ function openRouterHttpError_(code, body, model) {
     msg = '免費額度暫時用完（429）。免費模型每分鐘約 20 次、每天約 50 次（以官網為準），' +
       '每天台灣時間早上 8 點（UTC 00:00）重置；等一分鐘再試，整天都失敗就明天再試。';
   } else if (code === 402 && info.id === 'openrouter') {
-    msg = 'OpenRouter 帳戶點數不足（402）：免費模型本來不用點數，請到 openrouter.ai 的 Credits 頁確認餘額不是負數。';
+    // 402 = 帳戶或這把 key 的點數不足（OpenRouter 文件，查證日期 2026-12-11）：餘額是負數時連免費模型也不能用，換模型沒用
+    msg = 'OpenRouter 帳戶點數不足（402），這把 key 現在連免費模型也不能用：免費模型本來不用點數，' +
+      '請到 openrouter.ai 的 Credits 頁確認餘額不是負數、這把 key 沒有設成 0 的額度上限，或建立一把新的 key。';
     stopRetry = true;
+    keyUnusable = true;
   } else if (code === 404 && info.id !== 'openrouter') {
     msg = '找不到模型「' + model + '」（404）：請確認指令碼屬性 AI_MODEL／AI_FALLBACK_MODEL 的模型名稱。';
   } else if (code === 404 && /training/i.test(String(body || ''))) {
-    // 例如 NVIDIA 的免費端點：帳號隱私設定沒開「Free model training」就回 404「Free model training violation」；換下一個模型就好
-    msg = '模型「' + model + '」要開啟 OpenRouter 隱私設定的「Free model training」才能用（404），程式會改用其他模型。' +
-      '想用這個比較快的模型：到 https://openrouter.ai/settings/privacy 開啟（開了之後只用課堂的虛構練習信）。';
+    // 例如 NVIDIA 的免費端點：帳號隱私設定沒開「Free model training」就回 404「Free model training violation」；
+    // 程式照樣換下一個模型。這裡只說明設定的意義，不鼓勵為了速度打開（開了提供者可能拿輸入來訓練）
+    msg = '模型「' + model + '」的提供者要求開啟 OpenRouter 隱私設定的「Free model training」（404），所以這次沒有用它。' +
+      '這個設定開啟後，免費模型的提供者可能保留或拿你送出的內容訓練模型，只適合虛構的練習資料；' +
+      '要處理真實客戶信、個人資料或公司機密時請保持關閉（或改用不會拿資料訓練的付費方案）。設定頁：https://openrouter.ai/settings/privacy';
   } else if (code === 404) {
     msg = '找不到可用的模型「' + model + '」（404）：免費模型可能已下架，或你的 OpenRouter 隱私設定排除了所有提供者。' +
       '可到程式最上方改 AI_MODEL_PRIMARY／AI_MODEL_SECONDARY／AI_MODEL_FALLBACK，或到 https://openrouter.ai/settings/privacy 檢查免費模型的設定。';
+  } else if (code === 403 && info.id === 'gemini') {
+    // Gemini 403（PERMISSION_DENIED）：key 被停用、被偵測到外流，或專案沒開 API；換模型也一樣
+    msg = 'Gemini 拒絕這把 key（403）：key 可能已被停用（例如被偵測到外流）或沒有權限。請到 ' + info.keysPage +
+      ' 建立一把新的 key，再點「① 一鍵設定」貼上。';
+    stopRetry = true;
+    keyUnusable = true;
   } else if (code === 403) {
-    msg = info.name + ' 拒絕這次請求（403）：可能是內容被安全機制擋下，或 key 設了用量上限。';
+    msg = info.name + ' 拒絕這次請求（403）：可能是內容被安全機制擋下，或 key 被停用、設了用量上限。';
+    keyUnusable = info.id === 'openrouter'; // 一鍵設定測試的內容只有「請只回答：OK」，403 多半是 key 本身的問題
   } else if (code === 400) {
     msg = '請求格式有問題（400），可能是這個模型不支援某個選項。';
   } else if (code >= 500 || code === 408) {
@@ -1256,6 +1293,7 @@ function openRouterHttpError_(code, body, model) {
   err.badRequest = code === 400 && !badKey; // 可能是模型不接受 max_tokens／reasoning：呼叫端會用單純的請求再試一次
   err.stopRetry = stopRetry;
   err.badKey = badKey;
+  err.keyUnusable = keyUnusable;
   return err;
 }
 

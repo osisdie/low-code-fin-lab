@@ -789,8 +789,14 @@ function customerNoteBlock_() {
 function ensureCustomerNote_(customer) {
   const name = sanitizeCustomer_(customer) || UNSIGNED_CUSTOMER;
   const key = customerNoteKey_(name);
+  upsertGeneratedNote_(VAULT_CUSTOMER_FOLDER, key + '.md', customerNoteContent_(name), customerNoteBlock_());
+  return key;
+}
+
+/** 程式新建的客戶筆記全文（trashUnusedCustomerNote_ 用它判斷筆記是不是還沒被你改過） */
+function customerNoteContent_(name) {
   const block = customerNoteBlock_();
-  const full = [
+  return [
     '---',
     '類型: 客戶',
     '客戶: ' + yamlStr_(name),
@@ -807,8 +813,6 @@ function ensureCustomerNote_(customer) {
     '> 只記工作需要的資訊。真實客戶的個資請小心保管，不要送進免費 AI 模型。',
     '',
   ].join('\n');
-  upsertGeneratedNote_(VAULT_CUSTOMER_FOLDER, key + '.md', full, block);
-  return key;
 }
 
 // ============ 日報的前一天／後一天連結 ============

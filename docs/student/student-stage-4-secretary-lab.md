@@ -17,6 +17,8 @@
 ## ⚠️ 只用虛構信件練習
 信件內容會經過 OpenRouter 送到免費 AI 模型，**部分提供者可能保留或用輸入資料訓練模型**（以官網為準，查證日期 2026-11-24：[Provider Logging](https://openrouter.ai/docs/guides/privacy/provider-logging)）。今天只用 [`sample-emails.md`](../../lab-assets/secretary/sample-emails.md) 的虛構信。Stage 2 若開了 OpenRouter 隱私設定的「Free model training」，提供者更可能保留或用來訓練，更要只用虛構信。
 
+**課後要處理真實客戶信前，回 OpenRouter 隱私設定把 Free model training 關掉（或改用不會拿資料訓練的付費方案）。**
+
 ## A. 看一下報價表
 打開試算表的 **報價表** 分頁（虛構「小島數位工作室」的價目）。AI 只能從 A 欄挑品項名稱，**單價、小計、稅、合計全部由程式從這張表計算**。
 

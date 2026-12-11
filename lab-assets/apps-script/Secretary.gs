@@ -121,6 +121,8 @@ const PROMISE_RE = new RegExp([
 ].join('|'), 'i');
 const FAILED_INTENT = '未判讀'; // 處理失敗、沒有判讀結果的信
 const UNSIGNED_CUSTOMER = '未署名客戶'; // 信裡找不到客戶名稱（或只找到你自己）時用這個
+// 占位名稱（不是真的客戶名稱）：未署名客戶、舊版的未具名客戶、處理失敗時寄件人沒有顯示名稱的未具名寄件人
+const PLACEHOLDER_CUSTOMERS = [UNSIGNED_CUSTOMER, '未具名客戶', '未具名寄件人'];
 const CUSTOMER_MAX_CHARS = 40;          // 客戶名稱最多幾個字（太長的截掉，檔名才不會太長）
 
 // ============ 秘書紀錄的狀態（試算表「秘書紀錄」、知識庫筆記的 狀態、秘書總覽.base 都用這幾個字）============
@@ -415,13 +417,10 @@ function processSecretaryThread_(thread, labels, prices, result, started) {
       // 意圖：之前判讀失敗（未判讀）就用這次的判讀；否則維持原本的
       const oldIntent = String(row.get('意圖') || '');
       if (oldIntent && oldIntent !== FAILED_INTENT) rec.intent = oldIntent;
-      // 客戶：維持原本的（不讓同一件事換名字）。以下情況改用這次判讀到的：
-      //   - 原本是「未署名客戶」等占位名稱
-      //   - 之前判讀失敗（未判讀）：那時的名字只是從署名或寄件人猜的，這次 AI 判讀的比較可靠
-      //   - 同一位客戶的不同寫法（例如「Harbor Lane Studio」與「Harbor Lane Studio Emily Chen」）：用合併後的長名稱（canonicalCustomer_ 已經把舊紀錄改過去）
       const oldCustomer = sanitizeCustomer_(String(row.get('客戶') || '').replace(/^'/, ''), myIdentityNames_(msg));
-      const placeholder = !oldCustomer || oldCustomer === UNSIGNED_CUSTOMER || oldCustomer === '未具名寄件人';
-      if (!placeholder && !retry && !sameCustomer_(oldCustomer, rec.customer)) rec.customer = oldCustomer;
+      rec.customer = recordCustomer_(oldCustomer, rec.customer, retry);
+      // 換了名字：舊名字的客戶筆記如果沒人用、你也沒改過，存好紀錄後丟進垃圾桶（saveSecretaryRecord_）
+      if (oldCustomer && oldCustomer !== rec.customer) rec.previousCustomer = oldCustomer;
     }
     // 紀錄、客戶筆記、秘書筆記檔名、報價單檔名與回覆草稿都用同一個名字
     triage.customer = rec.customer;
@@ -1185,7 +1184,8 @@ function sanitizeCustomer_(raw, myNames) {
  * 備援：AI 沒給客戶（或給的是你自己）時，從內文最後的署名找。
  * 署名行只接受：不超過 30 個字、沒有 @ 或網址、不是句子（不以標點結尾）、不是問候或結尾敬語。
  *   - 最後一行是署名（內文至少兩行）才算。
- *   - 倒數第二行也是署名，而且它上面是空行或結尾敬語（Best regards、敬祝…；避免把沒加標點的內文當成署名）：
+ *   - 倒數第二行也是署名，而且它上面緊貼著結尾敬語（Best regards、敬祝…），或隔一個空行是結尾敬語
+ *     （只有空行不算：「Hi／（空行）／Need price for 50 mugs asap／Emily」的內文沒加標點，不能當成署名）：
  *     兩行合成一個名字，寫成「公司 聯絡人」（和 AI 判讀的格式一樣）：
  *     英文常見「Emily Chen／Harbor Lane Studio」（人名在上）→「Harbor Lane Studio Emily Chen」；
  *     最後一行是「陳小姐」這種稱謂結尾（公司在上）→「星河咖啡 陳小姐」。
@@ -1197,11 +1197,12 @@ function signatureCustomer_(body, myNames) {
   if (lines.length < 2) return '';
   const last = lines[lines.length - 1];
   if (!isSignatureLine_(last)) return '';
-  // 倒數第二行要緊貼著最後一行（中間沒有空行），而且它上面是空行或結尾敬語
+  // 倒數第二行要緊貼著最後一行（中間沒有空行），而且它上面緊貼著結尾敬語，或隔一個空行是結尾敬語
   const n = raw.length;
   const prev = lines.length >= 3 && n >= 3 && raw[n - 2] ? raw[n - 2] : '';
   const above = n >= 3 ? raw[n - 3] : '';
-  const blockStart = !above || CLOSING_LINE_RE.test(above);
+  const closing = above || (n >= 4 ? raw[n - 4] : '');
+  const blockStart = !!closing && CLOSING_LINE_RE.test(closing);
   if (!prev || !blockStart || !isSignatureLine_(prev)) return sanitizeCustomer_(last, myNames);
   // 其中一行是你自己的名字（例如轉寄時留下的）：只用另一行
   const lastOk = sanitizeCustomer_(last, myNames);
@@ -1211,13 +1212,36 @@ function signatureCustomer_(body, myNames) {
   return sanitizeCustomer_(personLast ? prev + ' ' + last : last + ' ' + prev, myNames);
 }
 
-// 問候語與結尾敬語（這種行不是署名；出現在署名上面，代表下面是署名區）
-const CLOSING_LINE_RE = /^(您好|你好|謝謝|感謝|敬祝|順頌|祝好|此致|敬上|期待|Hi\b|Hello|Dear|Best|Kind regards|Warm regards|Regards|Thanks|Thank you|Sincerely|Cheers|Looking forward)/i;
+// 結尾敬語（這種行不是署名；出現在署名上面，代表下面是署名區）。英文要整個字相符：「Bestway Trading」不算 Best
+// 「期待」後面要接常見的結尾用字或標點：「期待文創」這種公司名稱不算
+const CLOSING_LINE_RE = /^(?:謝謝|感謝|敬祝|順頌|祝好|此致|敬上|期待(?=$|[\s，,。！!、～~]|您|你|與|再|早|回|合作|貴|收到|盡|儘|下次|很快)|Best(?=\s*(?:regards|wishes)\b|\s*[,，!！.]|\s*$)|Kind regards\b|Warm regards\b|Regards\b|Thanks\b|Thank you\b|Sincerely\b|Cheers\b|Looking forward\b)/i;
+// 問候語（不是署名，但出現在署名上面不代表下面是署名區）。Dear 要整個字（「Dearborn Supplies」不算）；
+// Hi／Hello／Hey 後面最多再一個字（「Hello Emily」是問候，「Hello Kitty Shop」可能是公司名稱）
+const GREETING_LINE_RE = /^(?:您好|你好|哈囉|Dear\b|(?:Hi|Hello|Hey)\b(?:\s+\S+)?\s*[,，!！:：]?$)/i;
 
 /** 看起來像署名的一行：短、沒有信箱或網址、不以標點結尾、不是問候或結尾敬語 */
 function isSignatureLine_(line) {
   if (line.length > 30 || /@|https?:|www\./i.test(line) || /[。！？!?.,，、：:;；]$/.test(line)) return false;
-  return !CLOSING_LINE_RE.test(line);
+  return !CLOSING_LINE_RE.test(line) && !GREETING_LINE_RE.test(line);
+}
+
+/** 是不是占位名稱（未署名客戶、未具名寄件人…），不是真的客戶名稱 */
+function isPlaceholderCustomer_(name) {
+  return !name || PLACEHOLDER_CUSTOMERS.indexOf(String(name)) !== -1;
+}
+
+/**
+ * 同一串信再處理一次時（追蹤或重試），紀錄要用哪個客戶名稱。原則是維持原本的（不讓同一件事換名字），以下情況改用這次判讀到的：
+ *   - 原本是「未署名客戶」等占位名稱
+ *   - 之前判讀失敗（retry，意圖「未判讀」）：那時的名字只是從署名或寄件人猜的，這次 AI 判讀的比較可靠
+ *   - 同一位客戶的不同寫法（例如「Harbor Lane Studio」與「Harbor Lane Studio Emily Chen」）：用合併後的長名稱（canonicalCustomer_ 已經把舊紀錄改過去）
+ * 但這次只得到占位名稱時，一律保留原本的真名（例如重試時 AI 沒給客戶、內文也沒有署名，不會把「Emily Chen」換成「未署名客戶」）。
+ */
+function recordCustomer_(oldCustomer, newCustomer, retry) {
+  if (isPlaceholderCustomer_(oldCustomer)) return newCustomer || oldCustomer || UNSIGNED_CUSTOMER;
+  if (isPlaceholderCustomer_(newCustomer)) return oldCustomer;
+  if (retry || sameCustomer_(oldCustomer, newCustomer)) return newCustomer;
+  return oldCustomer;
 }
 
 /** 是不是同一位客戶的不同寫法（比對規則和 canonicalCustomer_ 一樣：一樣，或一個是另一個的開頭） */
@@ -1280,7 +1304,7 @@ function knownCustomers_() {
   const seen = {};
   sheet.getRange(2, c + 1, sheet.getLastRow() - 1, 1).getValues().forEach(function (r) {
     const v = sanitizeCustomer_(String(r[0] || '').replace(/^'/, ''));
-    if (v && v !== UNSIGNED_CUSTOMER && v !== '未具名客戶' && v !== '未具名寄件人') seen[v] = true;
+    if (!isPlaceholderCustomer_(v)) seen[v] = true;
   });
   return Object.keys(seen);
 }
@@ -1773,6 +1797,42 @@ function saveSecretaryRecord_(rec) {
     '草稿ID': rec.draftId,
     '知識庫筆記': note,
   });
+  // 這串信換了客戶名稱（例如重試時 AI 判讀出真正的客戶）：舊名字的客戶筆記沒人用、也沒被改過，就丟進垃圾桶
+  if (rec.previousCustomer && rec.previousCustomer !== rec.customer) trashUnusedCustomerNote_(rec.previousCustomer, rec.customer);
+}
+
+/**
+ * 舊名字的客戶筆記（客戶/<舊名字>.md）同時符合下列條件才丟進雲端硬碟的垃圾桶（30 天內可以還原），否則不動：
+ *   - 和新名字不是同一篇（檔名不同）
+ *   - 「秘書紀錄」沒有任何一列的客戶還是這個名字（或檔名相同的寫法）
+ *   - 內容和程式當初建立的一模一樣（你沒在裡面寫過字、沒改過標題或欄位）
+ * 出錯只記錄，不影響這封信的處理。
+ */
+function trashUnusedCustomerNote_(oldName, newName) {
+  try {
+    const key = customerNoteKey_(oldName);
+    if (key === customerNoteKey_(newName)) return false;
+    const log = secretaryLogSheet_();
+    const c = secretaryLogCol_(log.header, '客戶');
+    const n = log.sheet.getLastRow() - 1;
+    if (c === -1) return false;
+    if (n > 0) {
+      const used = log.sheet.getRange(2, c + 1, n, 1).getValues().some(function (r) {
+        return customerNoteKey_(String(r[0] || '').replace(/^'/, '')) === key;
+      });
+      if (used) return false;
+    }
+    const cur = readVaultFile_(VAULT_CUSTOMER_FOLDER, key + '.md');
+    if (!cur) return false;
+    const name = sanitizeCustomer_(oldName) || UNSIGNED_CUSTOMER;
+    if (cur.content.replace(/\r\n/g, '\n') !== customerNoteContent_(name)) return false;
+    cur.file.setTrashed(true);
+    console.log('秘書：客戶筆記「' + key + '」已經沒有紀錄在用，丟進垃圾桶');
+    return true;
+  } catch (err) {
+    logError_('秘書：清掉沒在用的客戶筆記', err);
+    return false;
+  }
 }
 
 /** 在標題列找欄位（含舊名稱，例如「處理時間」＝「時間」）；找不到回傳 -1 */

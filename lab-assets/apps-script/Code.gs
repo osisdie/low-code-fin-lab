@@ -38,18 +38,23 @@
 
 // ============ 可調整的設定 ============
 const SHEET_NAME = '數據';          // 放 GOOGLEFINANCE 公式的分頁名稱
-// AI 模型：免費模型常常換，名單以 https://openrouter.ai/models?max_price=0 為準（查證日期 2026-11-28）
-// 依序試：AI_MODEL_PRIMARY → AI_MODEL_SECONDARY → AI_MODEL_FALLBACK；失敗（錯誤、空白回覆、429 額度用完）才換下一個；都失敗就只寄原始數據
-// 為什麼不再用 openrouter/free 當主要模型：它常挑到「一定要先思考」的推理模型，實測判讀與回覆各要 1～2 分鐘（甚至把額度想光、回覆空白），
-//   一堂課按好幾次 ⑤ 才處理得完。2026-11-28 的免費模型清單（GET https://openrouter.ai/api/v1/models，共 10 個）每個都支援推理，
-//   沒有「完全不推理」的免費模型，所以挑「思考可以關掉」的：Gemma 4 31B 與 Gemma 4 26B A4B（官方說明：configurable thinking/reasoning mode），
-//   並送 reasoning: { effort: 'none' } 關掉思考（2026-11-28 實測 26B A4B：思考 token 為 0、日報約 5～7 秒）。
-//   原本第二個的 inclusionai/ling-3.2-flash:free 已不再免費（2026-11-28 實測回 404「unavailable for free」）。
-//   兩個 Gemma 目前由同一個提供者（Google AI Studio）服務，上游忙碌時可能一起回 429，這時會改用最後備用。
+// AI 模型：免費模型常常換，名單以 https://openrouter.ai/models?max_price=0 為準（查證日期 2026-12-11）
+// 依序試：AI_MODEL_PRIMARY → AI_MODEL_SECONDARY → AI_MODEL_FALLBACK；失敗（錯誤、空白回覆、429 額度用完、404 找不到可用的提供者）才換下一個；都失敗就只寄原始數據
+// 為什麼不用 openrouter/free 當主要模型：它常挑到「一定要先思考」的推理模型，實測判讀與回覆各要 1～2 分鐘（甚至把額度想光、回覆空白），
+//   一堂課按好幾次 ⑤ 才處理得完。
+// 為什麼主要與第二個選不同公司的模型：2026-12-11 兩個 Gemma（google/gemma-4-31b-it:free、google/gemma-4-26b-a4b-it:free）
+//   由同一個上游（Google AI Studio）服務，整個早上一起回 429，連最後備用也塞住；換成不同上游，一家塞車時另一家通常還能用。
+// 2026-12-11 實測：
+//   - nvidia/nemotron-3.5-super-vl:free：約 3 秒，送 reasoning: { effort: 'none' } 可以關掉思考。
+//     NVIDIA 的免費端點要求 OpenRouter 帳號的隱私設定（https://openrouter.ai/settings/privacy）開啟「Free model training」；
+//     沒開會回 404「Free model training violation」，程式不重試同一個模型，直接改用下一個（學員不會看到錯誤，只是比較慢）。
+//   - meta/muse-ember-1.1:free：思考關不掉，一次約 15～20 秒。送 reasoning: { effort: 'none' } 會回 400「Reasoning is mandatory」，
+//     程式自動改用不帶 max_tokens／reasoning 的請求再試一次（見 callAi_），所以思考（實測一封英文回覆約 3,300 token）不會被 AI_MAX_TOKENS 截斷。
+//   - openrouter/free：最後備用，OpenRouter 自動挑一個當下可用的免費模型（可能比較慢）。
 // 想換模型：直接改這三行，或在指令碼屬性設 OPENROUTER_MODEL／OPENROUTER_SECONDARY_MODEL／OPENROUTER_FALLBACK_MODEL 覆寫（不用改程式）
-const AI_MODEL_PRIMARY = 'google/gemma-4-31b-it:free';       // 主要：中文穩定、可以關掉思考
-const AI_MODEL_SECONDARY = 'google/gemma-4-26b-a4b-it:free'; // 第二：較小、較快的 Gemma 4，也可以關掉思考
-const AI_MODEL_FALLBACK = 'openrouter/free';                 // 最後備用：OpenRouter 自動挑一個當下可用的免費模型（可能比較慢）
+const AI_MODEL_PRIMARY = 'nvidia/nemotron-3.5-super-vl:free'; // 主要：快、可以關掉思考（需開啟隱私設定的 Free model training）
+const AI_MODEL_SECONDARY = 'meta/muse-ember-1.1:free';        // 第二：不同上游；思考關不掉，比較慢
+const AI_MODEL_FALLBACK = 'openrouter/free';                  // 最後備用：OpenRouter 自動挑一個當下可用的免費模型（可能比較慢）
 const AI_KEY_PROP = 'AI_API_KEY';                      // key 存在指令碼屬性的名稱（OpenRouter、Gemini、OpenAI 都存這裡）
 const LEGACY_AI_KEY_PROP = 'OPENROUTER_API_KEY';       // 舊版的名稱：還是認得
 // Gemini（學員的免費備案）：Google AI Studio 的 key（AIza 開頭），走 Gemini 的「OpenAI 相容」網址。
@@ -183,7 +188,7 @@ function onOpen() {
     .addToUi();
 }
 
-/** 一鍵設定：收 AI 服務的 key（OpenRouter、Gemini 或 OpenAI，依開頭自動判斷；可留空以關閉 AI）→ 有 key 且 AI 開啟時才測試 → 建立知識庫資料夾與起始檔案 */
+/** 一鍵設定：收 AI 服務的 key（OpenRouter、Gemini 或 OpenAI，依開頭自動判斷；可留空以關閉 AI）→ 新 key 先測試、成功才存 → 建立知識庫資料夾與起始檔案 */
 function setupWizard() {
   // 一次確認所有權限：授權畫面上沒勾到的，這裡會再跳出來請你補勾
   ScriptApp.requireAllScopes(ScriptApp.AuthMode.FULL);
@@ -213,16 +218,36 @@ function setupWizardSteps_() {
       '剛剛貼的內容沒有存起來。', ui.ButtonSet.OK);
     return;
   }
+  // 新 key：先測試，成功才存（貼錯 key 不會蓋掉原本能用的 key）
+  let keyNote = ''; // 新 key 沒測成功時，寫在最後「設定完成」對話框的說明
+  let tested = false;
   if (key) {
-    props.setProperty(AI_KEY_PROP, key);
-    props.deleteProperty(LEGACY_AI_KEY_PROP); // 舊名稱的 key 換成新的，免得兩把 key 混在一起
-    // 依新 key 自動判斷服務：清掉手動指定的服務與網址（一步就能切換）
-    props.deleteProperty('AI_PROVIDER');
-    props.deleteProperty('AI_BASE_URL');
-    props.setProperty(AI_ENABLED_PROP, 'true');
-    // 舊版（Gemini）留下的設定用不到了，順手清掉
-    props.deleteProperty('GEMINI_API_KEY');
-    props.deleteProperty('GEMINI_MODEL');
+    const test = testNewAiKey_(key);
+    if (!test.ok && !test.maybeFine) {
+      // key 被拒絕（例如貼錯、少複製幾個字）：不存，原本的設定完全不動
+      ui.alert('key 測試失敗', test.message + '\n\n剛剛貼的 key 沒有存起來' +
+        (hasKey ? '，原本的 key 照舊使用' : '') + '。確認後再點一次「① 一鍵設定」。', ui.ButtonSet.OK);
+      return;
+    }
+    let save = true;
+    if (!test.ok) {
+      // 失敗原因是 AI 服務暫時忙碌（429、上游忙碌、免費模型不可用…），key 本身應該沒問題
+      if (hasKey) {
+        // 原本有 key：讓學員決定要不要換（只有這種情況要問）
+        save = ui.alert('AI 服務暫時忙碌，沒辦法確認新的 key',
+          '新的 key 沒有測試成功，但原因看起來是 AI 服務暫時忙碌，不是 key 貼錯：\n' + test.message + '\n\n' +
+          '「是」：改用新的 key（忙碌過後就能用）。\n「否」：不存新的 key，繼續用原本的 key。',
+          ui.ButtonSet.YES_NO) === ui.Button.YES;
+      }
+      // 原本沒有 key：直接存（沒有東西會被蓋掉），在最後的對話框說明
+      keyNote = save
+        ? 'key 已存好，但 AI 服務暫時忙碌，這次沒能測試成功（等一下再按 ② 試試；忙碌時每日總覽會改寄原始數據）。\n'
+        : '新的 key 沒有存，繼續用原本的 key。\n';
+    }
+    if (save) {
+      saveAiKey_(props, key);
+      tested = test.ok;
+    }
   } else if (!hasKey) {
     props.setProperty(AI_ENABLED_PROP, 'false');
   } else {
@@ -234,10 +259,11 @@ function setupWizardSteps_() {
     if (keep === ui.Button.NO) clearAiKey_(props);
   }
 
-  // AI 關閉（key 留空或 AI_ENABLED=false）就跳過測試：這一步完全不呼叫 AI 服務
-  if (isAiEnabled_()) {
+  // 沿用原本的 key（AI 開著）：照舊測一次；AI 關閉就完全不呼叫 AI 服務
+  if (isAiEnabled_() && !tested && !keyNote) {
     try {
       callAi_('請只回答：OK', { maxTokens: AI_MAX_TOKENS.check });
+      tested = true;
     } catch (err) {
       ui.alert('key 測試失敗', err.message + '\n\n處理好之後，再點一次「① 一鍵設定」。', ui.ButtonSet.OK);
       return;
@@ -260,16 +286,44 @@ function setupWizardSteps_() {
   const info = aiProviderInfo_();
   const costNote = { openai: '付費，用量記在這把 key 的 OpenAI 帳號；請在 OpenAI 後台設定用量上限', gemini: 'Google AI Studio 免費額度，以官網為準', openrouter: '免費模型' };
   const aiLine = isAiEnabled_()
-    ? 'AI 服務：' + info.name + '（' + costNote[info.id] + '）。key 測試成功，AI 摘要已開啟。\n'
+    ? 'AI 服務：' + info.name + '（' + costNote[info.id] + '）。' + (keyNote || 'key 測試成功，AI 摘要已開啟。\n')
     : '目前 AI 摘要已關閉。每日總覽會寄出原始數據，並註明「' + AI_OFF_SUMMARY + '」。\n若要開啟，再點一次「① 一鍵設定」貼上 AI 服務的 key（OpenRouter、Gemini 或 OpenAI），或把指令碼屬性 AI_ENABLED 設為 true。\n';
   ui.alert('設定完成 ✅',
     aiLine +
-    '已在你的雲端硬碟建立資料夾「' + root.getName() + '」（Obsidian 知識庫，Stage 3 會用到；追蹤項目筆記在「' + vaultSymbolFolder_() + '」）。\n\n' +
+    (upgrade.createdRoot ? '已在你的雲端硬碟建立資料夾「' : '沿用你雲端硬碟裡的資料夾「') + root.getName() + '」（Obsidian 知識庫，Stage 3 會用到；追蹤項目筆記在「' + vaultSymbolFolder_() + '」）。\n\n' +
     (upgrade.upgraded.length ? '知識庫的起始檔已更新成新版（你沒改過的才換）：' + upgrade.upgraded.join('、') + '。\n\n' : '') +
     (upgrade.sideBySide.length ? '⚠️ 這些檔案你改過，所以沒有覆蓋；新版另外存成：' + upgrade.sideBySide.join('、') +
       '。請在 Obsidian 打開兩個檔案比較，把需要的部分複製到你的版本（或改用新版，再把舊檔刪掉、把新版改回原本的名稱）。\n\n' : '') +
     '下一步：選單「② 立即寄一封今日總覽」，到信箱看看。',
     ui.ButtonSet.OK);
+}
+
+/**
+ * 用新 key 打一次測試（還沒存進指令碼屬性）。回傳 { ok, maybeFine, message }：
+ *   ok：測試成功；maybeFine：失敗，但不是 key 被拒絕（429、上游忙碌、模型暫時不能用、時間不夠…），key 本身應該沒問題。
+ */
+function testNewAiKey_(key) {
+  aiKeyUnderTest_ = key;
+  try {
+    callAi_('請只回答：OK', { maxTokens: AI_MAX_TOKENS.check });
+    return { ok: true, maybeFine: true, message: '' };
+  } catch (err) {
+    return { ok: false, maybeFine: !err.keyRejected, message: err.message };
+  } finally {
+    aiKeyUnderTest_ = '';
+  }
+}
+
+/** 存新 key 並開啟 AI；依新 key 自動判斷服務（清掉手動指定的服務與網址），舊名稱的 key 與舊版設定一併清掉 */
+function saveAiKey_(props, key) {
+  props.setProperty(AI_KEY_PROP, key);
+  props.deleteProperty(LEGACY_AI_KEY_PROP); // 舊名稱的 key 換成新的，免得兩把 key 混在一起
+  props.deleteProperty('AI_PROVIDER');
+  props.deleteProperty('AI_BASE_URL');
+  props.setProperty(AI_ENABLED_PROP, 'true');
+  // 舊版（Gemini）留下的設定用不到了，順手清掉
+  props.deleteProperty('GEMINI_API_KEY');
+  props.deleteProperty('GEMINI_MODEL');
 }
 
 /** 選單 ②：先確認權限都有勾，再寄一封今日總覽 */
@@ -311,7 +365,7 @@ function savedLines_(res) {
   const lines = [
     '資料更新時間：' + res.ctx.updatedAt + '（台灣時間）',
     res.logError ? '⚠️ 沒寫進「' + DAILY_LOG_SHEET + '」：' + res.logError : '數字已記進「' + DAILY_LOG_SHEET + '」分頁（同一天只有一列，會更新成最新的）。',
-    res.vaultError ? '⚠️ 沒存進知識庫：' + res.vaultError + '（點「① 一鍵設定」可重建資料夾）' : '日報已存進雲端硬碟「' + VAULT_ROOT_NAME + '/日報」。',
+    res.vaultError ? '⚠️ 沒存進知識庫：' + res.vaultError + '（點「① 一鍵設定」可重建資料夾）' : '日報已存進雲端硬碟「' + vaultRootName_() + '/日報」。',
   ];
   return lines.join('\n');
 }
@@ -693,8 +747,11 @@ function sheetFallback_(item, digits) {
  * 還是不行就改用 Yahoo Finance 的 BTC-USD；都失敗才寫「查無資料」。
  * 錯誤碼只記到執行紀錄，不放進給 AI 的資料（不然摘要會把「429」當成數字寫進去）。
  */
-const BTC_NAME = 'Bitcoin BTC/USD（24h）';               // CoinGecko 的漲跌是「過去 24 小時」
-const BTC_NAME_YAHOO = 'Bitcoin BTC/USD（與前一 UTC 日收盤比）'; // Yahoo 的日 K 在 UTC 00:00 切日，不是 24 小時
+// 名稱固定一個（換資料來源也不變），標的筆記標題、日報連結、走勢圖標題才不會混用；
+// 漲跌的基準寫在「資料來源」欄：CoinGecko 是「過去 24 小時」，Yahoo 的日 K 在 UTC 00:00 切日，是「與前一 UTC 日收盤相比」
+const BTC_NAME = 'Bitcoin BTC/USD';
+// 以前的版本把基準寫在名稱裡；已經用這些名稱建立的標的筆記，標題與 名稱 欄位會改成 BTC_NAME（Vault.gs 的 ensureSymbolNotes_）
+const BTC_LEGACY_NAMES = ['Bitcoin BTC/USD（24h）', 'Bitcoin BTC/USD（與前一 UTC 日收盤比）'];
 const COINGECKO_RETRIES = 2;        // CoinGecko 失敗後再試幾次
 const COINGECKO_RETRY_WAIT_MS = 3000; // 每次重試前等幾毫秒（3 秒）
 
@@ -702,19 +759,19 @@ function fetchBitcoin_() {
   const base = { name: BTC_NAME, symbol: 'BTC', key: 'BTC', prevClose: null }; // key 固定是 BTC，換來源也不會多一欄
   try {
     const cg = fetchCoinGeckoBtc_();
-    return [Object.assign({}, base, { price: cg.price, changePct: cg.changePct, source: 'CoinGecko' })];
+    return [Object.assign({}, base, { price: cg.price, changePct: cg.changePct, source: 'CoinGecko（漲跌為過去 24 小時）' })];
   } catch (err) {
     console.warn('CoinGecko 取不到比特幣，改用 Yahoo BTC-USD：' + err.message);
   }
   try {
     const q = fetchYahooQuote_('BTC-USD', 2);
-    return [Object.assign({}, base, { name: BTC_NAME_YAHOO, price: q.price, prevClose: q.prevClose, changePct: q.changePct,
+    return [Object.assign({}, base, { price: q.price, prevClose: q.prevClose, changePct: q.changePct,
       source: 'Yahoo Finance BTC-USD（CoinGecko 暫時無法取得，改用備援；' +
         (q.changePct === null ? YAHOO_NO_PREV + '，漲跌查無資料' : '漲跌為與前一 UTC 日收盤相比') + '）' })];
   } catch (err) {
     console.warn('Yahoo BTC-USD 也失敗：' + err.message);
   }
-  return [Object.assign({}, base, { name: 'Bitcoin BTC/USD', price: null, changePct: null, source: '暫時無法取得（CoinGecko 與 Yahoo 備援都沒有回應）' })];
+  return [Object.assign({}, base, { price: null, changePct: null, source: '暫時無法取得（CoinGecko 與 Yahoo 備援都沒有回應）' })];
 }
 
 /** CoinGecko 現價與 24 小時漲跌；429 或 5xx 會等一下再試，最後仍失敗就丟出錯誤 */
@@ -800,14 +857,18 @@ function isNum_(v) {
 
 /** AI 開不開：指令碼屬性 AI_ENABLED 為 false／off／0／no 就是關；沒設這個屬性時，有 AI 服務的 key 才算開。 */
 function isAiEnabled_() {
+  if (aiKeyUnderTest_) return true; // 一鍵設定正在測試新 key
   const flag = String(getProp_(AI_ENABLED_PROP) || '').trim().toLowerCase();
   if (flag === 'false' || flag === 'off' || flag === '0' || flag === 'no') return false;
   return !!aiKey_();
 }
 
-/** AI 服務的 key：AI_API_KEY，沒有就看舊版的 OPENROUTER_API_KEY */
+// 一鍵設定「先測、成功才存」用：測試新 key 的這段時間暫用它（不寫進指令碼屬性），測完一定清掉（見 testNewAiKey_）
+let aiKeyUnderTest_ = '';
+
+/** AI 服務的 key：一鍵設定正在測試的新 key 優先；平常是 AI_API_KEY，沒有就看舊版的 OPENROUTER_API_KEY */
 function aiKey_() {
-  return getProp_(AI_KEY_PROP) || getProp_(LEGACY_AI_KEY_PROP) || '';
+  return aiKeyUnderTest_ || getProp_(AI_KEY_PROP) || getProp_(LEGACY_AI_KEY_PROP) || '';
 }
 
 /** 刪掉 key（新舊名稱都刪）、手動指定的服務與網址，並關閉 AI 摘要 */
@@ -821,7 +882,8 @@ function clearAiKey_(props) {
  * 沒設就看 key 開頭：sk-or- ＝ OpenRouter；AIza ＝ Gemini；其他 sk- 開頭（例如 sk-proj-）＝ OpenAI；看不出來就當 OpenRouter。
  */
 function aiProvider_() {
-  const forced = String(getProp_('AI_PROVIDER') || '').trim().toLowerCase();
+  // 測試新 key 時不看 AI_PROVIDER（存新 key 時也會清掉它），只依 key 開頭判斷
+  const forced = aiKeyUnderTest_ ? '' : String(getProp_('AI_PROVIDER') || '').trim().toLowerCase();
   if (forced === 'openrouter' || forced === 'openai' || forced === 'gemini') return forced;
   const key = aiKey_();
   if (/^sk-or-/.test(key)) return 'openrouter';
@@ -833,7 +895,7 @@ function aiProvider_() {
 /** 目前服務的名稱、網址、建 key 的頁面（AI_BASE_URL 可換網址：寫到 /v1 會自動補上 /chat/completions） */
 function aiProviderInfo_() {
   const id = aiProvider_();
-  const base = String(getProp_('AI_BASE_URL') || '').trim().replace(/\/+$/, '');
+  const base = aiKeyUnderTest_ ? '' : String(getProp_('AI_BASE_URL') || '').trim().replace(/\/+$/, '');
   const known = {
     openrouter: { name: 'OpenRouter', url: OPENROUTER_URL, keysPage: OPENROUTER_KEYS_PAGE, prefix: 'sk-or-' },
     gemini: { name: 'Gemini', url: GEMINI_URL, keysPage: GEMINI_KEYS_PAGE, prefix: 'AIza' },
@@ -990,6 +1052,7 @@ function callAi_(prompt, opts) {
   const models = aiModels_();
   const reasons = [];
   let outOfTime = false;
+  let keyRejected = false;
   for (let i = 0; i < models.length; i++) {
     if (opts.deadline && Date.now() > opts.deadline) {
       reasons.push('時間不夠，' + (i === 0 ? '這次不呼叫 AI' : '沒有改用備用模型'));
@@ -1008,12 +1071,14 @@ function callAi_(prompt, opts) {
       }
     } catch (err) {
       reasons.push(['主要模型', '第二個模型', '備用模型'][Math.min(i, 2)] + '「' + models[i] + '」：' + err.message);
+      if (err.badKey) keyRejected = true;
       if (err.stopRetry) break; // 例如 key 無效：換模型也沒用
       if (i < models.length - 1) console.warn('AI 模型「' + models[i] + '」失敗，改用下一個模型「' + models[i + 1] + '」：' + err.message);
     }
   }
   const err = new Error('AI 暫時無法使用。' + reasons.join('；'));
   err.outOfTime = outOfTime;
+  err.keyRejected = keyRejected; // key 被拒絕（無效）；其他失敗（429、忙碌、404…）key 本身可能沒問題
   throw err;
 }
 
@@ -1171,6 +1236,10 @@ function openRouterHttpError_(code, body, model) {
     stopRetry = true;
   } else if (code === 404 && info.id !== 'openrouter') {
     msg = '找不到模型「' + model + '」（404）：請確認指令碼屬性 AI_MODEL／AI_FALLBACK_MODEL 的模型名稱。';
+  } else if (code === 404 && /training/i.test(String(body || ''))) {
+    // 例如 NVIDIA 的免費端點：帳號隱私設定沒開「Free model training」就回 404「Free model training violation」；換下一個模型就好
+    msg = '模型「' + model + '」要開啟 OpenRouter 隱私設定的「Free model training」才能用（404），程式會改用其他模型。' +
+      '想用這個比較快的模型：到 https://openrouter.ai/settings/privacy 開啟（開了之後只用課堂的虛構練習信）。';
   } else if (code === 404) {
     msg = '找不到可用的模型「' + model + '」（404）：免費模型可能已下架，或你的 OpenRouter 隱私設定排除了所有提供者。' +
       '可到程式最上方改 AI_MODEL_PRIMARY／AI_MODEL_SECONDARY／AI_MODEL_FALLBACK，或到 https://openrouter.ai/settings/privacy 檢查免費模型的設定。';
@@ -1186,6 +1255,7 @@ function openRouterHttpError_(code, body, model) {
   const err = new Error(msg + tail);
   err.badRequest = code === 400 && !badKey; // 可能是模型不接受 max_tokens／reasoning：呼叫端會用單純的請求再試一次
   err.stopRetry = stopRetry;
+  err.badKey = badKey;
   return err;
 }
 
